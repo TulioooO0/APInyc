@@ -1,0 +1,339 @@
+openapi: 3.0.3
+info:
+  title: NYC PostGIS Natural Language Query API
+  description: >
+    API REST para consultar bases de datos espaciales PostgreSQL + PostGIS en lenguaje natural
+    utilizando Groq (llama-3.3-70b-versatile). Diseñada para el dataset de la ciudad de Nueva York (SRID 26918).
+  version: 1.0.0
+  contact:
+    name: Soporte Técnico
+servers:
+  - url: http://localhost:3000
+    description: Servidor Local / Máquina Virtual
+
+paths:
+  /health:
+    get:
+      summary: Estado de salud del servicio
+      description: Verifica la disponibilidad del servidor Express y la conectividad activa con PostgreSQL / PostGIS.
+      tags:
+        - Sistema
+      responses:
+        '200':
+          description: Servicio saludable y base de datos conectada.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          description: Base de datos desconectada o servicio degradado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /api/tables:
+    get:
+      summary: Lista de tablas espaciales disponibles
+      description: Retorna los metadatos y esquemas de las 5 tablas del dataset de NYC (subway stations, neighborhoods, streets, census blocks, homicides).
+      tags:
+        - Metadatos
+      responses:
+        '200':
+          description: Lista de tablas obtenida exitosamente.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TablesResponse'
+
+  /api/query:
+    post:
+      summary: Consulta espacial en lenguaje natural
+      description: Traduce una pregunta en español o inglés a una consulta SQL PostGIS segura y la ejecuta sobre la base de datos de Nueva York.
+      tags:
+        - Consultas
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QueryRequest'
+            examples:
+              conteoEstaciones:
+                summary: Conteo de estaciones por distrito
+                value:
+                  question: "¿Cuántas estaciones de metro hay en Manhattan?"
+              homicidiosCercanos:
+                summary: Homicidios cerca de una estación
+                value:
+                  question: "¿Cuántos homicidios ocurrieron a menos de 500 metros de la estación 'Times Sq - 42nd St'?"
+              barriosPoblados:
+                summary: Barrios con mayor población
+                value:
+                  question: "¿Cuáles son los 5 barrios con mayor población según los bloques censales?"
+              lineasMetro:
+                summary: Estaciones de una línea
+                value:
+                  question: "List the subway stations served by route 'N' in Queens"
+      responses:
+        '200':
+          description: Consulta ejecutada exitosamente.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueryResponse'
+        '400':
+          description: Entrada inválida o pregunta vacía.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Consulta rechazada por políticas de seguridad (intento de mutación o sentencia no permitida).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Límite de tasa excedido (más de 100 peticiones por minuto).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Error en la generación de SQL o en la ejecución de la consulta.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Servicio no disponible (GEMINI_API_KEY no configurada).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/query/batch:
+    post:
+      summary: Procesamiento de consultas en lote
+      description: Procesa una lista de múltiples preguntas secuencialmente, permitiendo consultar varios datos en una sola llamada HTTP.
+      tags:
+        - Consultas
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchQueryRequest'
+            examples:
+              loteEjemplo:
+                summary: Conjunto de preguntas variadas
+                value:
+                  questions:
+                    - "¿Cuántas estaciones de metro hay en Brooklyn?"
+                    - "¿Cuáles son los 3 barrios más poblados de Manhattan?"
+                    - "¿Cuántas calles de tipo 'primary' hay en Nueva York?"
+      responses:
+        '200':
+          description: Lote procesado con reporte detallado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchQueryResponse'
+        '400':
+          description: Arreglo de preguntas inválido o vacío.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Límite de tasa excedido.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  schemas:
+    QueryRequest:
+      type: object
+      required:
+        - question
+      properties:
+        question:
+          type: string
+          example: "¿Cuántas estaciones de metro hay en Manhattan?"
+          description: Pregunta en lenguaje natural en español o inglés.
+
+    QueryResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+        question:
+          type: string
+          example: "¿Cuántas estaciones de metro hay en Manhattan?"
+        sql_generated:
+          type: string
+          example: "SELECT COUNT(*) FROM nyc_subway_stations WHERE borough = 'Manhattan'"
+        results:
+          type: array
+          items:
+            type: object
+          example:
+            - count: 491
+        execution_time:
+          type: string
+          example: "15ms"
+        row_count:
+          type: integer
+          example: 1
+        model:
+          type: string
+          example: "deepseek-v4-flash"
+
+    BatchQueryRequest:
+      type: object
+      required:
+        - questions
+      properties:
+        questions:
+          type: array
+          items:
+            type: string
+          example:
+            - "¿Cuántas estaciones de metro hay en Brooklyn?"
+            - "¿Cuántos homicidios hubo con armas de fuego en Queens?"
+
+    BatchQueryResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+        total:
+          type: integer
+          example: 2
+        successful:
+          type: integer
+          example: 2
+        failed:
+          type: integer
+          example: 0
+        execution_time:
+          type: string
+          example: "245ms"
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/QueryResponse'
+
+    TablesResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+        count:
+          type: integer
+          example: 5
+        database:
+          type: string
+          example: "nyc"
+        srid:
+          type: integer
+          example: 26918
+        tables:
+          type: array
+          items:
+            type: object
+            properties:
+              tableName:
+                type: string
+                example: "nyc_subway_stations"
+              description:
+                type: string
+                example: "Estaciones de metro de la ciudad de Nueva York"
+              geometryType:
+                type: string
+                example: "Point"
+              srid:
+                type: integer
+                example: 26918
+              columns:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name:
+                      type: string
+                      example: "gid"
+                    type:
+                      type: string
+                      example: "integer"
+                    description:
+                      type: string
+                      example: "Identificador único"
+
+    HealthResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          example: "ok"
+        service:
+          type: string
+          example: "APInyc PostGIS Gemini"
+        timestamp:
+          type: string
+          example: "2026-09-03T23:35:00.000Z"
+        uptime:
+          type: string
+          example: "0h 15m 32s"
+        database:
+          type: object
+          properties:
+            status:
+              type: string
+              example: "connected"
+            dialect:
+              type: string
+              example: "postgres"
+            database:
+              type: string
+              example: "nyc"
+            host:
+              type: string
+              example: "localhost"
+            port:
+              type: integer
+              example: 5432
+        deepseek:
+          type: object
+          properties:
+            model:
+              type: string
+              example: "deepseek-v4-flash"
+            configured:
+              type: boolean
+              example: true
+
+    ErrorResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: false
+        question:
+          type: string
+          example: "¿Cuántas estaciones hay?"
+        error:
+          type: string
+          example: "Descripción detallada del error"
+        execution_time:
+          type: string
+          example: "4ms"
+        row_count:
+          type: integer
+          example: 0

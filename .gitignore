@@ -1,0 +1,57 @@
+# Dependencias
+node_modules/
+
+# Variables de entorno sensibles
+.env
+.env.local
+.env.*.local
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+logs/
+*.log
+
+# Archivos de sistema y editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Docker volumes locales
+pgdata/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+venv/
+.venv/
+ENV/
+
+# Pruebas y análisis
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Entornos y secretos
+.env.*
+!.env.example
+
+# Respaldos locales
+*_BACKUP*/
+*BACKUP*/
+*.bak
+
+# Bases de datos y archivos locales
+*.dump
+*.sql
+*.sqlite
+*.db
+
+# Archivos temporales
+*.tmp
+*.temp

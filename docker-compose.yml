@@ -1,0 +1,55 @@
+services:
+  # ============================================================================
+  # Servicio de API Node.js + Express + Gemini
+  # ============================================================================
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: apinyc-service
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=production
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - apinyc-network
+
+  # ============================================================================
+  # Servicio PostgreSQL 16 + PostGIS (Opcional para VM autocontenida)
+  # Si ya cuentas con PostgreSQL en el host de la VM, puedes comentar este servicio
+  # y apuntar DB_HOST en .env a la IP de tu host (e.g. host.docker.internal).
+  # ============================================================================
+  postgres:
+    image: postgis/postgis:16-3.4
+    container_name: apinyc-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-nyc}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-nyc}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - apinyc-network
+
+volumes:
+  pgdata:
+    driver: local
+
+networks:
+  apinyc-network:
+    driver: bridge

@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>APInyc — Chatbot Geoespacial PostGIS</title>
+  <!-- Leaflet CSS (CDN) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+  <!-- Estilos Personalizados APInyc -->
+  <link rel="stylesheet" href="css/styles.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🗽</text></svg>">
+</head>
+<body>
+  <div class="app-wrapper">
+    <!-- Barra Superior / Header -->
+    <header class="app-header">
+      <div class="header-left">
+        <div class="brand-logo">
+          <svg class="logo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"></polygon>
+            <line x1="8" y1="2" x2="8" y2="18"></line>
+            <line x1="16" y1="6" x2="16" y2="22"></line>
+          </svg>
+        </div>
+        <div class="brand-info">
+          <div class="brand-title-row">
+            <h1 class="brand-title">APInyc</h1>
+            <span class="badge-tag">PostGIS SRID 26918</span>
+          </div>
+          <p class="brand-subtitle">Consultas espaciales en lenguaje natural sobre la ciudad de Nueva York</p>
+        </div>
+      </div>
+
+      <div class="header-right">
+        <div class="status-indicator" id="connectionStatus" title="Estado del visor cartográfico">
+          <span class="status-dot status-online"></span>
+          <span class="status-text">Leaflet: Activo (Etapa 5.2)</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Barra de Navegación Móvil (Solo visible en pantallas pequeñas) -->
+    <nav class="mobile-nav" id="mobileNav">
+      <button class="nav-tab active" data-tab="chat" id="tabChatBtn">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+        </svg>
+        <span>Conversación</span>
+      </button>
+      <button class="nav-tab" data-tab="map" id="tabMapBtn">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+          <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"></polygon>
+          <line x1="8" y1="2" x2="8" y2="18"></line>
+          <line x1="16" y1="6" x2="16" y2="22"></line>
+        </svg>
+        <span>Visor Cartográfico</span>
+        <span class="tab-badge" id="mapBadge" style="display: none;">1</span>
+      </button>
+    </nav>
+
+    <!-- Contenedor Principal en Dos Columnas -->
+    <main class="main-layout">
+      <!-- Columna Izquierda: Panel de Conversación -->
+      <section class="chat-section" id="chatSection">
+        <div class="chat-messages-container" id="chatMessages">
+          
+          <!-- Mensaje de bienvenida del Asistente -->
+          <div class="message assistant-message">
+            <div class="message-avatar">
+              <span>🤖</span>
+            </div>
+            <div class="message-content">
+              <div class="message-header">
+                <span class="author-name">Asistente SIG APInyc</span>
+                <span class="message-time">Bienvenida</span>
+              </div>
+              <div class="message-body">
+                <p>¡Hola! Soy tu asistente de análisis geoespacial para la base de datos de <strong>Nueva York</strong>.</p>
+                <p>El visor <strong>Leaflet</strong> de la derecha ya está activo e integrado. Puedes usar el botón <strong>"Demo Capas"</strong> en la barra del mapa para visualizar de inmediato los 6 tipos de geometrías espaciales.</p>
+                
+                <div class="layers-info-box">
+                  <span class="layers-title">Capas disponibles en la base de datos:</span>
+                  <ul class="layers-list">
+                    <li><span class="layer-dot dot-point"></span> <strong>nyc_subway_stations:</strong> Estaciones de metro (Puntos, columna <code>borough</code>)</li>
+                    <li><span class="layer-dot dot-polygon"></span> <strong>nyc_neighborhoods:</strong> Barrios oficiales (Polígonos, columna <code>boroname</code>)</li>
+                    <li><span class="layer-dot dot-line"></span> <strong>nyc_streets:</strong> Red vial y calles (Líneas, tipo de vía y dirección)</li>
+                    <li><span class="layer-dot dot-polygon"></span> <strong>nyc_census_blocks:</strong> Manzanas censales (Polígonos, población total)</li>
+                    <li><span class="layer-dot dot-point"></span> <strong>nyc_homicides:</strong> Incidentes históricos (Puntos, columna <code>boroname</code>)</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </div>
+
+        </div>
+
+        <!-- Área de Entrada de Mensajes -->
+        <div class="chat-input-wrapper">
+          <!-- Sugerencias Rápidas -->
+          <div class="quick-suggestions" id="quickSuggestions">
+            <button class="chip" data-query="Muestra 5 estaciones de metro en Manhattan con mapa">
+              🚇 5 estaciones en Manhattan
+            </button>
+            <button class="chip" data-query="Muestra el trazado de la Línea L de metro">
+              🛣️ Trazado Línea L
+            </button>
+            <button class="chip" data-query="Muestra los límites del barrio SoHo">
+              🏘️ Límites de SoHo
+            </button>
+            <button class="chip" data-query="Cargar todas las geometrías de prueba en el mapa">
+              🗺️ Probar visor cartográfico
+            </button>
+          </div>
+
+          <!-- Formulario de Entrada -->
+          <form class="chat-form" id="chatForm">
+            <div class="input-container">
+              <input
+                type="text"
+                id="queryInput"
+                class="query-input"
+                placeholder="Escribe una pregunta sobre Nueva York en lenguaje natural..."
+                autocomplete="off"
+                maxlength="1000"
+              />
+              <button type="submit" class="btn-send" id="btnSend" title="Enviar pregunta">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+                  <line x1="22" y1="2" x2="11" y2="13"></line>
+                  <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+                </svg>
+                <span class="btn-send-text">Consultar</span>
+              </button>
+            </div>
+            <div class="input-footer">
+              <span class="input-hint">Presiona <strong>Enter</strong> para enviar. Motor cartográfico: Leaflet + CartoDB Positron.</span>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- Columna Derecha: Panel Cartográfico (Leaflet Integrado) -->
+      <section class="map-section" id="mapSection">
+        <div class="map-toolbar">
+          <div class="toolbar-left">
+            <span class="map-title">Visor Geoespacial Leaflet</span>
+            <span class="map-subtag" id="mapLayerCount">CartoDB Positron</span>
+          </div>
+          <div class="toolbar-right">
+            <button class="map-tool-btn" id="btnDemoData" title="Cargar 6 tipos de geometrías de prueba">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="10"></circle>
+                <polygon points="10 8 16 12 10 16 10 8"></polygon>
+              </svg>
+              <span>Demo Capas</span>
+            </button>
+            <button class="map-tool-btn" id="btnFitBounds" title="Ajustar extensión al contenido">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="15 3 21 3 21 9"></polyline>
+                <polyline points="9 21 3 21 3 15"></polyline>
+                <line x1="21" y1="3" x2="14" y2="10"></line>
+                <line x1="3" y1="21" x2="10" y2="14"></line>
+              </svg>
+              <span>Ajustar Extensión</span>
+            </button>
+            <button class="map-tool-btn" id="btnClearMap" title="Limpiar capas de resultados">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="3 6 5 6 21 6"></polyline>
+                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+              </svg>
+              <span>Limpiar</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Contenedor del Mapa Leaflet -->
+        <div class="map-canvas-container" id="mapContainer">
+  <div id="map" class="map-element"></div>
+
+  <!-- Administrador de capas espaciales -->
+  <div class="map-layers-panel" id="mapLayersPanel">
+    <div class="map-layers-header">
+      <span>CAPAS DEL MAPA</span>
+      <span id="mapLayersTotal">0</span>
+    </div>
+
+    <div class="map-layers-list" id="mapLayersList">
+      <div class="map-layers-empty">
+        No hay capas espaciales cargadas
+      </div>
+    </div>
+  </div>
+</div>
+
+        <!-- Barra de Estado Inferior del Mapa -->
+        <footer class="map-statusbar">
+          <div class="statusbar-left">
+            <span>Coordenadas iniciales: <strong>40.7128° N, -74.0060° W</strong> (Nueva York)</span>
+          </div>
+          <div class="statusbar-right">
+            <span>WGS84 EPSG:4326 | Leaflet 1.9.4</span>
+          </div>
+        </footer>
+      </section>
+    </main>
+  </div>
+
+  <!-- Leaflet JS (CDN) -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <!-- Módulos de la Aplicación -->
+  <script src="js/map.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
