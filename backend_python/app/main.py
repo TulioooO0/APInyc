@@ -25,6 +25,13 @@ from app.schemas import (
 from app.services.groq_service import generate_sql
 from app.services.query_service import execute_readonly_query
 from app.services.geojson_service import rows_to_geojson
+from app.services.distance_parser import (
+    is_buffer_intent,
+    inspect_distance,
+    parse_clarification_response,
+    DistanceStatus
+)
+from app.services.clarification_store import clarification_store
 
 
 # Configurar logging
@@ -165,6 +172,77 @@ def get_tables():
         logger.error(f"Error al obtener catálogo de tablas: {e}")
         raise HTTPException(status_code=500, detail=f"Error al consultar metadatos espaciales: {e}")
 
+def _execute_query_pipeline(
+    sql_question: str,
+    user_display_question: str,
+    start_time: float
+) -> tuple[bool, QueryResponse]:
+    """
+    Pipeline canónico único de ejecución segura para todas las consultas:
+    1. Traduce la pregunta a SQL mediante generate_sql() (validado por sql_validator).
+    2. Ejecuta la consulta de solo lectura mediante execute_readonly_query()
+       (SET TRANSACTION READ ONLY, statement_timeout, EXPLAIN FORMAT JSON, MAX_ROWS).
+    3. Transforma los resultados a GeoJSON FeatureCollection conforme a RFC 7946.
+    Retorna una tupla: (exito: bool, response: QueryResponse).
+    """
+    generated_sql = None
+    try:
+        generated_sql = generate_sql(sql_question)
+        result = execute_readonly_query(generated_sql)
+
+        # Transformación espacial automática a GeoJSON FeatureCollection conforme a RFC 7946
+        geojson_data, is_spatial = rows_to_geojson(
+            result["columns"],
+            result["rows"]
+        )
+
+        elapsed_ms = (time.perf_counter() - start_time) * 1000
+
+        return True, QueryResponse(
+            success=True,
+            question=user_display_question,
+            sql=generated_sql,
+            modelUsed=settings.GROQ_MODEL,
+            rowCount=result["rowCount"],
+            isSpatial=is_spatial,
+            data=result["rows"],
+            geojson=geojson_data,
+            executionTime=f"{elapsed_ms:.2f} ms",
+            error=None,
+            needsClarification=False
+        )
+
+    except ValueError as exc:
+        logger.warning("Consulta rechazada: %s", str(exc))
+        return False, QueryResponse(
+            success=False,
+            question=user_display_question,
+            sql=generated_sql,
+            modelUsed=settings.GROQ_MODEL,
+            error=str(exc),
+            executionTime=f"{(time.perf_counter() - start_time) * 1000:.2f} ms",
+            needsClarification=False
+        )
+
+    except Exception as exc:
+        logger.error(
+            "Error procesando consulta natural (%s)",
+            type(exc).__name__
+        )
+        return False, QueryResponse(
+            success=False,
+            question=user_display_question,
+            sql=generated_sql,
+            modelUsed=settings.GROQ_MODEL,
+            error=(
+                "No fue posible procesar la consulta. "
+                "Revisa los registros del backend para conocer la causa."
+            ),
+            executionTime=f"{(time.perf_counter() - start_time) * 1000:.2f} ms",
+            needsClarification=False
+        )
+
+
 @app.post(
     "/api/query",
     response_model=QueryResponse,
@@ -175,62 +253,122 @@ def natural_language_query(request: QueryRequest):
     """
     Traduce una pregunta a SQL mediante Groq y ejecuta la consulta
     con las validaciones y restricciones configuradas.
+    Soporta aclaraciones conversacionales para operaciones ST_Buffer sin distancia.
     """
     start = time.perf_counter()
-    generated_sql = None
 
-    try:
-        generated_sql = generate_sql(request.question)
-        result = execute_readonly_query(generated_sql)
+    # -------------------------------------------------------------
+    # RUTA 1: RESPUESTA A UNA ACLARACIÓN PENDIENTE
+    # -------------------------------------------------------------
+    if request.clarificationId:
+        acquired, state, reason = clarification_store.acquire_for_processing(request.clarificationId)
 
-        # Transformación espacial automática a GeoJSON FeatureCollection conforme a RFC 7946
-        geojson_data, is_spatial = rows_to_geojson(
-            result["columns"],
-            result["rows"]
-        )
+        if reason == "ALREADY_PROCESSING":
+            return QueryResponse(
+                success=False,
+                question=request.question,
+                error="Esta aclaración ya se está procesando en una solicitud simultánea.",
+                executionTime=f"{(time.perf_counter() - start) * 1000:.2f} ms"
+            )
 
-        elapsed_ms = (time.perf_counter() - start) * 1000
+        if not acquired or not state:
+            return QueryResponse(
+                success=False,
+                question=request.question,
+                error="La sesión de aclaración ha expirado o no es válida. Por favor, formula tu consulta nuevamente.",
+                executionTime=f"{(time.perf_counter() - start) * 1000:.2f} ms"
+            )
 
-        return QueryResponse(
-            success=True,
-            question=request.question,
-            sql=generated_sql,
-            modelUsed=settings.GROQ_MODEL,
-            rowCount=result["rowCount"],
-            isSpatial=is_spatial,
-            data=result["rows"],
-            geojson=geojson_data,
-            executionTime=f"{elapsed_ms:.2f} ms",
-            error=None
-        )
+        needs_release = True
+        try:
+            # Validar la respuesta del usuario con distance_parser
+            dist_res = parse_clarification_response(request.question)
 
-    except ValueError as exc:
-        logger.warning("Consulta rechazada: %s", str(exc))
-        return QueryResponse(
-            success=False,
-            question=request.question,
-            sql=generated_sql,
-            modelUsed=settings.GROQ_MODEL,
-            error=str(exc),
-            executionTime=f"{(time.perf_counter() - start) * 1000:.2f} ms"
-        )
+            if dist_res.status != DistanceStatus.VALID:
+                attempts, exhausted = clarification_store.record_failed_attempt(request.clarificationId)
+                # record_failed_attempt terminó con éxito y liberó is_processing atómicamente
+                needs_release = False
 
-    except Exception as exc:
-        logger.error(
-            "Error procesando consulta natural (%s)",
-            type(exc).__name__
-        )
-        return QueryResponse(
-            success=False,
-            question=request.question,
-            sql=generated_sql,
-            modelUsed=settings.GROQ_MODEL,
-            error=(
-                "No fue posible procesar la consulta. "
-                "Revisa los registros del backend para conocer la causa."
-            ),
-            executionTime=f"{(time.perf_counter() - start) * 1000:.2f} ms"
-        )
+                if exhausted:
+                    return QueryResponse(
+                        success=False,
+                        question=request.question,
+                        error="Has superado el límite de intentos (3/3). Por favor, formula nuevamente tu consulta desde el inicio.",
+                        executionTime=f"{(time.perf_counter() - start) * 1000:.2f} ms"
+                    )
+
+                if dist_res.status == DistanceStatus.OUT_OF_RANGE:
+                    prompt_msg = f"{dist_res.error_message} (intento {attempts}/3). Por favor, indica un valor válido:"
+                else:
+                    prompt_msg = f"No pude entender la distancia (intento {attempts}/3). Por favor, indica una distancia válida en metros o kilómetros (ej: 500 metros, 1 km):"
+
+                return QueryResponse(
+                    success=True,
+                    question=request.question,
+                    needsClarification=True,
+                    clarificationPrompt=prompt_msg,
+                    clarificationId=request.clarificationId,
+                    clarificationType="buffer_distance",
+                    executionTime=f"{(time.perf_counter() - start) * 1000:.2f} ms"
+                )
+
+            # Distancia válida: enriquecer la consulta original sin alterar groq_service.py
+            effective_question = f"{state.original_question} con un buffer de {dist_res.distance_m} metros"
+
+            # Reutilizar exactamente el pipeline seguro canónico
+            # H-6: Pasar effective_question como user_display_question para conservar el contexto completo
+            success, response = _execute_query_pipeline(effective_question, effective_question, start)
+
+            if success:
+                # Eliminar la aclaración únicamente tras éxito confirmado de ejecución
+                clarification_store.remove(request.clarificationId)
+                needs_release = False
+            else:
+                # Conservar clarificationId en la respuesta de error para trazabilidad y reintento
+                response.clarificationId = request.clarificationId
+
+            return response
+        finally:
+            # H-4: Garantizar la liberación de procesamiento si no fue resuelto ni registrado como fallo atómico
+            if needs_release:
+                clarification_store.release_processing(request.clarificationId)
+
+    # -------------------------------------------------------------
+    # RUTA 2: CONSULTA INICIAL
+    # -------------------------------------------------------------
+    if is_buffer_intent(request.question):
+        dist_res = inspect_distance(request.question)
+
+        # 2.1 Distancia explícita fuera de rango permitido -> Error de validación inmediato
+        if dist_res.status == DistanceStatus.OUT_OF_RANGE:
+            return QueryResponse(
+                success=False,
+                question=request.question,
+                error=dist_res.error_message,
+                needsClarification=False,
+                executionTime=f"{(time.perf_counter() - start) * 1000:.2f} ms"
+            )
+
+        # 2.2 Distancia ausente -> Iniciar ciclo de aclaración
+        if dist_res.status == DistanceStatus.ABSENT:
+            new_id = clarification_store.save(request.question, "buffer_distance")
+            return QueryResponse(
+                success=True,
+                question=request.question,
+                needsClarification=True,
+                clarificationPrompt="¿De cuántos metros deseas el buffer?",
+                clarificationId=new_id,
+                clarificationType="buffer_distance",
+                executionTime=f"{(time.perf_counter() - start) * 1000:.2f} ms"
+            )
+
+        # 2.3 Distancia explícita válida -> Continúa a ejecución directa
+
+    # -------------------------------------------------------------
+    # RUTA 3: CONSULTA NORMAL O BUFFER COMPLETO VÁLIDO
+    # -------------------------------------------------------------
+    _, response = _execute_query_pipeline(request.question, request.question, start)
+    return response
 
 
 if __name__ == "__main__":

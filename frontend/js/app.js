@@ -11,6 +11,8 @@
  */
 
 const API_BASE_URL = 'http://127.0.0.1:3000';
+const DEFAULT_INPUT_PLACEHOLDER = 'Escribe una pregunta sobre Nueva York en lenguaje natural...';
+const CLARIFICATION_INPUT_PLACEHOLDER = 'Indica la distancia del buffer (ej: 500 metros, 1 km)...';
 
 document.addEventListener('DOMContentLoaded', () => {
   // --------------------------------------------------
@@ -37,6 +39,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const mapLayerCount = document.getElementById('mapLayerCount');
 
   let isSubmitting = false;
+  let pendingClarification = null;
 
   // --------------------------------------------------
   // 2. Inicialización del mapa
@@ -182,6 +185,11 @@ document.addEventListener('DOMContentLoaded', () => {
       const queryText = chip.getAttribute('data-query');
 
       if (queryText) {
+        // Si hay una aclaración activa, se cancela limpiamente para dar paso a la nueva consulta
+        if (pendingClarification) {
+          clearPendingClarification(false);
+        }
+
         queryInput.value = queryText;
         queryInput.focus();
       }
@@ -189,7 +197,177 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // --------------------------------------------------
-  // 7. Envío de preguntas a FastAPI
+  // 7. Gestión de Aclaraciones Conversacionales (Fase 2)
+  // --------------------------------------------------
+
+  function setPendingClarification(clarificationData, originalQuestion) {
+    pendingClarification = {
+      id: clarificationData.clarificationId,
+      prompt: clarificationData.clarificationPrompt,
+      type: clarificationData.clarificationType || 'buffer_distance',
+      originalQuestion: originalQuestion || (pendingClarification ? pendingClarification.originalQuestion : '')
+    };
+
+    if (queryInput) {
+      queryInput.placeholder = CLARIFICATION_INPUT_PLACEHOLDER;
+    }
+
+    renderClarificationContextBar();
+  }
+
+  function clearPendingClarification(notify = false) {
+    pendingClarification = null;
+
+    if (queryInput) {
+      queryInput.placeholder = DEFAULT_INPUT_PLACEHOLDER;
+    }
+
+    removeClarificationContextBar();
+
+    if (notify) {
+      showToast('Aclaración cancelada. Puedes formular una nueva consulta.');
+    }
+  }
+
+  function renderClarificationContextBar() {
+    let bar = document.getElementById('clarificationContextBar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'clarificationContextBar';
+      bar.className = 'clarification-context-bar';
+      if (chatForm && chatForm.parentNode) {
+        chatForm.parentNode.insertBefore(bar, chatForm);
+      }
+    }
+
+    const questionSnippet = pendingClarification && pendingClarification.originalQuestion
+      ? ` "${escapeHtml(pendingClarification.originalQuestion.substring(0, 50))}${pendingClarification.originalQuestion.length > 50 ? '...' : ''}"`
+      : '';
+
+    bar.innerHTML = `
+      <div class="context-bar-content">
+        <span class="context-bar-icon">📏</span>
+        <span class="context-bar-text">Esperando distancia para:${questionSnippet}</span>
+      </div>
+      <button type="button" class="btn-cancel-clarification" id="btnCancelClarification" title="Cancelar aclaración y hacer otra consulta">
+        ✕ Cancelar
+      </button>
+    `;
+
+    const cancelBtn = bar.querySelector('#btnCancelClarification');
+    if (cancelBtn) {
+      cancelBtn.addEventListener('click', () => {
+        clearPendingClarification(true);
+        appendSystemNotice('Aclaración cancelada por el usuario. Puedes formular una nueva consulta.');
+        if (queryInput) queryInput.focus();
+      });
+    }
+  }
+
+  function removeClarificationContextBar() {
+    const bar = document.getElementById('clarificationContextBar');
+    if (bar) {
+      bar.remove();
+    }
+  }
+
+  function appendSystemNotice(text) {
+    const message = document.createElement('div');
+    message.className = 'message system-notice-message';
+    message.innerHTML = `
+      <div class="system-notice-content">
+        <span class="notice-icon">ℹ️</span>
+        <span>${escapeHtml(text)}</span>
+      </div>
+    `;
+    chatMessages.appendChild(message);
+    scrollToBottom();
+  }
+
+  function appendClarificationMessage(result) {
+    const message = document.createElement('div');
+    message.className = 'message assistant-message clarification-message';
+
+    const promptText = result.clarificationPrompt || '¿De cuántos metros deseas el buffer?';
+    const originalSnippet = pendingClarification && pendingClarification.originalQuestion
+      ? `
+        <div class="clarification-original-box">
+          <span class="clarification-original-label">Consulta inicial:</span>
+          <p class="clarification-original-text">«${escapeHtml(pendingClarification.originalQuestion)}»</p>
+        </div>
+      `
+      : '';
+
+    message.innerHTML = `
+      <div class="message-avatar">
+        <span>🤖</span>
+      </div>
+
+      <div class="message-content">
+        <div class="message-header">
+          <span class="author-name">Asistente SIG APInyc</span>
+          <span class="clarification-badge">🎯 Aclaración</span>
+          <span class="message-time">${getCurrentTime()}</span>
+        </div>
+
+        <div class="message-body">
+          <p class="clarification-prompt-text"><strong>${escapeHtml(promptText)}</strong></p>
+          ${originalSnippet}
+
+          <div class="clarification-quick-options">
+            <span class="quick-options-title">Distancias sugeridas:</span>
+            <div class="quick-options-chips">
+              <button type="button" class="clarification-chip" data-distance="100 metros">100 m</button>
+              <button type="button" class="clarification-chip" data-distance="300 metros">300 m</button>
+              <button type="button" class="clarification-chip" data-distance="500 metros">500 m</button>
+              <button type="button" class="clarification-chip" data-distance="1 km">1 km</button>
+              <button type="button" class="clarification-chip" data-distance="2 km">2 km</button>
+            </div>
+          </div>
+
+          <div class="clarification-actions-row">
+            <span class="clarification-hint">Escribe la distancia en el chat o pulsa una sugerencia.</span>
+            <button type="button" class="btn-text-cancel" id="btnClarificationDismiss">
+              Cancelar
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    chatMessages.appendChild(message);
+
+    // Sugerencias rápidas de distancia
+    const chips = message.querySelectorAll('.clarification-chip');
+    chips.forEach(chip => {
+      chip.addEventListener('click', () => {
+        const distance = chip.getAttribute('data-distance');
+        if (distance && queryInput) {
+          queryInput.value = distance;
+          if (typeof chatForm.requestSubmit === 'function') {
+            chatForm.requestSubmit();
+          } else {
+            chatForm.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+          }
+        }
+      });
+    });
+
+    // Botón cancelar dentro de la tarjeta
+    const dismissBtn = message.querySelector('#btnClarificationDismiss');
+    if (dismissBtn) {
+      dismissBtn.addEventListener('click', () => {
+        clearPendingClarification(true);
+        appendSystemNotice('Aclaración cancelada. Puedes formular una nueva consulta.');
+        if (queryInput) queryInput.focus();
+      });
+    }
+
+    scrollToBottom();
+  }
+
+  // --------------------------------------------------
+  // 8. Envío de preguntas a FastAPI (Soporta Aclaraciones)
   // --------------------------------------------------
 
   if (chatForm && queryInput && chatMessages) {
@@ -210,18 +388,25 @@ document.addEventListener('DOMContentLoaded', () => {
 
       const loadingMessage = appendLoadingMessage();
 
+      // Construir payload: si hay aclaración pendiente, incluir clarificationId
+      const requestPayload = { question: question };
+      const activeClarificationId = pendingClarification ? pendingClarification.id : null;
+      if (activeClarificationId) {
+        requestPayload.clarificationId = activeClarificationId;
+      }
+
       try {
         const response = await fetch(`${API_BASE_URL}/api/query`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json'
           },
-          body: JSON.stringify({
-            question: question
-          })
+          body: JSON.stringify(requestPayload)
         });
 
         const result = await response.json();
+
+        loadingMessage.remove();
 
         if (!response.ok) {
           throw new Error(
@@ -229,11 +414,37 @@ document.addEventListener('DOMContentLoaded', () => {
           );
         }
 
-        if (!result.success) {
-          throw new Error(result.error || 'La consulta no pudo ejecutarse.');
+        // CASO 1: El backend solicita una aclaración o repregunta por intento fallido
+        if (result.needsClarification) {
+          setPendingClarification(result, activeClarificationId ? null : question);
+          appendClarificationMessage(result);
+          return;
         }
 
-        loadingMessage.remove();
+        // CASO 2: Error funcional retornado por el backend
+        if (!result.success) {
+          const errText = result.error || 'La consulta no pudo ejecutarse.';
+
+          // Si el error indica que se agotaron los intentos o expiró la sesión,
+          // limpiar el estado para permitir consultas nuevas
+          if (activeClarificationId) {
+            if (
+              errText.includes('límite de intentos') ||
+              errText.includes('expirado') ||
+              errText.includes('no es válida')
+            ) {
+              clearPendingClarification(false);
+            }
+          }
+
+          throw new Error(errText);
+        }
+
+        // CASO 3: Éxito total de la consulta
+        // Si venía de una aclaración, se limpia el estado en memoria
+        if (activeClarificationId) {
+          clearPendingClarification(false);
+        }
 
         appendAssistantResponse(result);
 
@@ -244,7 +455,8 @@ document.addEventListener('DOMContentLoaded', () => {
           result.geojson &&
           typeof addGeoJSON === 'function'
         ) {
-          addGeoJSON(result.geojson, question);
+          const layerTitle = result.question || question;
+          addGeoJSON(result.geojson, layerTitle);
 
           const featureCount = Array.isArray(result.geojson.features)
             ? result.geojson.features.length
@@ -275,7 +487,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // --------------------------------------------------
-  // 8. Mensaje del usuario
+  // 9. Mensaje del usuario
   // --------------------------------------------------
 
   function appendUserMessage(text) {
@@ -305,7 +517,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // --------------------------------------------------
-  // 9. Indicador de procesamiento
+  // 10. Indicador de procesamiento
   // --------------------------------------------------
 
   function appendLoadingMessage() {
@@ -337,7 +549,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // --------------------------------------------------
-  // 10. Presentación de resultados
+  // 11. Presentación de resultados
   // --------------------------------------------------
 
   function appendAssistantResponse(result) {
@@ -440,7 +652,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // --------------------------------------------------
-  // 11. Construcción de tabla HTML
+  // 12. Construcción de tabla HTML
   // --------------------------------------------------
 
   function renderResultsTable(data, columns) {
@@ -487,7 +699,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // --------------------------------------------------
-  // 12. Formato de valores de las celdas
+  // 13. Formato de valores de las celdas
   // --------------------------------------------------
 
   function formatCellValue(value) {
@@ -507,7 +719,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // --------------------------------------------------
-  // 13. Errores de consulta
+  // 14. Errores de consulta
   // --------------------------------------------------
 
   function appendAssistantError(errorText) {
@@ -538,7 +750,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // --------------------------------------------------
-  // 14. Copiar SQL
+  // 15. Copiar SQL
   // --------------------------------------------------
 
   async function copyToClipboard(text) {
@@ -567,7 +779,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // --------------------------------------------------
-  // 15. Funciones auxiliares
+  // 16. Funciones auxiliares
   // --------------------------------------------------
 
   function escapeHtml(value) {

@@ -9,6 +9,10 @@ class QueryRequest(BaseModel):
         description="Pregunta en lenguaje natural en español o inglés.",
         examples=["¿Cuántas estaciones de metro hay en Manhattan?"]
     )
+    clarificationId: Optional[str] = Field(
+        None,
+        description="Identificador de la aclaración pendiente que se está respondiendo."
+    )
 
     @field_validator("question")
     @classmethod
@@ -33,6 +37,22 @@ class QueryResponse(BaseModel):
     geojson: Optional[Dict[str, Any]] = Field(None, description="FeatureCollection GeoJSON conforme a RFC 7946 si hay geometría.")
     executionTime: Optional[str] = Field(None, description="Tiempo de ejecución de la consulta (ej. '15ms').")
     error: Optional[str] = Field(None, description="Mensaje de error si la consulta falló.")
+    needsClarification: bool = Field(
+        False,
+        description="Indica si la solicitud requiere aclaración adicional del usuario."
+    )
+    clarificationPrompt: Optional[str] = Field(
+        None,
+        description="Mensaje de aclaración dirigido al usuario."
+    )
+    clarificationId: Optional[str] = Field(
+        None,
+        description="Identificador único para correlacionar la aclaración."
+    )
+    clarificationType: Optional[str] = Field(
+        None,
+        description="Tipo de aclaración (ej: 'buffer_distance')."
+    )
 
 
 class BatchQueryRequest(BaseModel):

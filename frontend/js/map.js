@@ -1,6 +1,7 @@
 
+
 /**
- * APInyc - Motor Cartografico Leaflet.js (Fase 5.3)
+ * APInyc - Motor Cartografico Leaflet.js (Fase 5.4)
  *
  * Funcionalidades:
  * 1. Inicializacion del visor Leaflet.
@@ -12,6 +13,9 @@
  * 7. Mostrar, ocultar y eliminar capas.
  * 8. Ajuste automatico de extension.
  * 9. Datos de demostracion.
+ * 10. Dibujo de puntos, lineas y poligonos.
+ * 11. Edicion y eliminacion de dibujos.
+ * 12. Dibujos temporales independientes de PostgreSQL.
  */
 
 // ============================================================================
@@ -21,15 +25,20 @@
 let mapInstance = null;
 let currentGeoJSONLayer = null;
 
-// Registro independiente de las consultas espaciales.
+// Capas procedentes de consultas.
 let spatialLayers = [];
 let nextSpatialLayerId = 1;
 
-// Centro inicial de Nueva York (WGS84 EPSG:4326)
+// Dibujos manuales: independientes de las consultas.
+let drawnItems = null;
+let drawingControl = null;
+let drawingsVisible = true;
+
+// Centro inicial de Nueva York.
 const NYC_CENTER = [40.7128, -74.0060];
 const NYC_ZOOM = 12;
 
-// Mapa base: Esri World Street Map
+// Mapa base Esri.
 const TILE_URL =
   'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}';
 
@@ -72,6 +81,14 @@ const STYLES = {
     opacity: 0.9,
     fillColor: '#10b981',
     fillOpacity: 0.25
+  },
+
+  drawing: {
+    color: '#e879f9',
+    weight: 3,
+    opacity: 1,
+    fillColor: '#c026d3',
+    fillOpacity: 0.25
   }
 };
 
@@ -79,9 +96,6 @@ const STYLES = {
 // SEGURIDAD Y POPUPS
 // ============================================================================
 
-/**
- * Escapa cadenas para prevenir vulnerabilidades XSS.
- */
 function escapeHTML(str) {
   if (str === null || str === undefined) return '';
 
@@ -93,9 +107,6 @@ function escapeHTML(str) {
     .replace(/'/g, '&#039;');
 }
 
-/**
- * Genera el contenido HTML seguro de los popups.
- */
 function createPopupContent(properties) {
   if (!properties || typeof properties !== 'object') {
     return '<div class="apinyc-popup-empty">Sin atributos disponibles</div>';
@@ -144,32 +155,23 @@ function createPopupContent(properties) {
 // INICIALIZACION DEL MAPA
 // ============================================================================
 
-/**
- * Inicializa Leaflet en el contenedor especificado.
- */
 function initializeMap(containerId = 'map') {
-  if (mapInstance) {
-    return mapInstance;
-  }
+  if (mapInstance) return mapInstance;
 
   if (typeof L === 'undefined') {
-    console.error('[APInyc Leaflet] Leaflet no esta cargado.');
+    console.error('[APInyc] Leaflet no esta cargado.');
     return null;
   }
 
   const container = document.getElementById(containerId);
 
   if (!container) {
-    console.error(
-      `[APInyc Leaflet] No se encontro el contenedor #${containerId}`
-    );
+    console.error(`[APInyc] No se encontro #${containerId}`);
     return null;
   }
 
-  // Limpiar el placeholder anterior.
   container.innerHTML = '';
 
-  // Crear instancia del mapa.
   mapInstance = L.map(containerId, {
     center: NYC_CENTER,
     zoom: NYC_ZOOM,
@@ -177,34 +179,31 @@ function initializeMap(containerId = 'map') {
     attributionControl: true
   });
 
-  // Agregar mapa base Esri.
   L.tileLayer(TILE_URL, {
     maxZoom: 19,
     attribution: TILE_ATTRIBUTION
   }).addTo(mapInstance);
 
-  // Grupo principal para acumular resultados espaciales.
+  // Grupo exclusivo para resultados de consultas.
   currentGeoJSONLayer = L.featureGroup().addTo(mapInstance);
 
-  console.log(
-    '[APInyc Leaflet] Mapa inicializado correctamente en Nueva York.'
-  );
+  // Grupo exclusivo para dibujos manuales.
+  drawnItems = new L.FeatureGroup().addTo(mapInstance);
+
+  // Inicializar herramientas si Leaflet.Draw esta disponible.
+  initializeDrawingTools();
 
   updateLayerCounter();
+
+  console.log('[APInyc] Mapa inicializado correctamente.');
 
   return mapInstance;
 }
 
-/**
- * Devuelve la instancia activa del mapa.
- */
 function getMapInstance() {
   return mapInstance;
 }
 
-/**
- * Actualiza el tamano del mapa.
- */
 function invalidateMapSize() {
   if (mapInstance) {
     mapInstance.invalidateSize();
@@ -212,12 +211,154 @@ function invalidateMapSize() {
 }
 
 // ============================================================================
+// HERRAMIENTAS DE DIBUJO - LEAFLET.DRAW
+// ============================================================================
+
+function initializeDrawingTools() {
+  if (!mapInstance || !drawnItems) return;
+
+  if (typeof L.Control.Draw === 'undefined') {
+    console.error(
+      '[APInyc] Leaflet.Draw no esta disponible. Verifica su CDN.'
+    );
+    return;
+  }
+
+  drawingControl = new L.Control.Draw({
+    position: 'topleft',
+
+    draw: {
+      marker: {
+        repeatMode: false
+      },
+
+      polyline: {
+        shapeOptions: STYLES.drawing,
+        repeatMode: false
+      },
+
+      polygon: {
+        allowIntersection: false,
+        showArea: true,
+        shapeOptions: STYLES.drawing,
+        repeatMode: false
+      },
+
+      rectangle: false,
+      circle: false,
+      circlemarker: false
+    },
+
+    edit: {
+      featureGroup: drawnItems,
+      edit: true,
+      remove: true
+    }
+  });
+
+  mapInstance.addControl(drawingControl);
+
+  // Cuando se termina un dibujo.
+  mapInstance.on(L.Draw.Event.CREATED, function (event) {
+    const layer = event.layer;
+
+    const type = event.layerType;
+
+    layer._apinycDrawingType = type;
+
+    if (type === 'marker') {
+      layer.bindPopup(
+        '<strong>Dibujo manual</strong><br>Punto'
+      );
+    } else if (type === 'polyline') {
+      layer.bindPopup(
+        '<strong>Dibujo manual</strong><br>Línea'
+      );
+    } else if (type === 'polygon') {
+      layer.bindPopup(
+        '<strong>Dibujo manual</strong><br>Polígono'
+      );
+    }
+
+    drawnItems.addLayer(layer);
+
+    updateLayerCounter();
+
+    console.log('[APInyc] Dibujo creado:', type);
+  });
+
+  // Cuando se editan geometrías.
+  mapInstance.on(L.Draw.Event.EDITED, function () {
+    updateLayerCounter();
+    console.log('[APInyc] Dibujos editados.');
+  });
+
+  // Cuando se eliminan geometrías desde Leaflet.Draw.
+  mapInstance.on(L.Draw.Event.DELETED, function () {
+    updateLayerCounter();
+    console.log('[APInyc] Dibujos eliminados.');
+  });
+
+  console.log('[APInyc] Herramientas de dibujo activadas.');
+}
+
+/**
+ * Cuenta los dibujos manuales.
+ */
+function getDrawingCount() {
+  return drawnItems ? drawnItems.getLayers().length : 0;
+}
+
+/**
+ * Elimina todos los dibujos manuales.
+ * No afecta a las consultas espaciales.
+ */
+function clearDrawings() {
+  if (!drawnItems) return;
+
+  drawnItems.clearLayers();
+
+  updateLayerCounter();
+
+  console.log('[APInyc] Todos los dibujos manuales eliminados.');
+}
+
+/**
+ * Controla la visibilidad del grupo de dibujos.
+ */
+function toggleDrawingsVisibility() {
+  if (!mapInstance || !drawnItems) return;
+
+  if (drawingsVisible) {
+    mapInstance.removeLayer(drawnItems);
+    drawingsVisible = false;
+  } else {
+    mapInstance.addLayer(drawnItems);
+    drawingsVisible = true;
+  }
+
+  updateLayerCounter();
+}
+
+/**
+ * Exporta los dibujos manuales como GeoJSON.
+ * La exportacion es local: no guarda nada en PostgreSQL.
+ */
+function getDrawingsGeoJSON() {
+  if (!drawnItems) {
+    return {
+      type: 'FeatureCollection',
+      features: []
+    };
+  }
+
+  return drawnItems.toGeoJSON();
+}
+
+// ============================================================================
 // GESTION DE CAPAS
 // ============================================================================
 
-/**
- * Calcula el total de entidades espaciales registradas.
- */
 function getTotalFeatureCount() {
   return spatialLayers.reduce(
     (total, item) => total + item.featureCount,
@@ -225,9 +366,6 @@ function getTotalFeatureCount() {
   );
 }
 
-/**
- * Calcula las entidades de las capas visibles.
- */
 function getVisibleFeatureCount() {
   return spatialLayers.reduce(
     (total, item) => total + (item.visible ? item.featureCount : 0),
@@ -235,9 +373,6 @@ function getVisibleFeatureCount() {
   );
 }
 
-/**
- * Construye el administrador visual de capas.
- */
 function renderLayerManager() {
   const list = document.getElementById('mapLayersList');
   const totalBadge = document.getElementById('mapLayersTotal');
@@ -246,24 +381,18 @@ function renderLayerManager() {
 
   list.innerHTML = '';
 
+  const drawingCount = getDrawingCount();
+  const totalLayers = spatialLayers.length + (drawingCount > 0 ? 1 : 0);
+
   if (totalBadge) {
-    totalBadge.textContent = spatialLayers.length;
+    totalBadge.textContent = totalLayers;
   }
 
-  if (spatialLayers.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'map-layers-empty';
-    empty.textContent = 'No hay capas espaciales cargadas';
-
-    list.appendChild(empty);
-    return;
-  }
-
+  // Capas procedentes de consultas.
   spatialLayers.forEach((item) => {
     const row = document.createElement('div');
     row.className = 'map-layer-item';
 
-    // Casilla de visibilidad.
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
     checkbox.checked = item.visible;
@@ -273,7 +402,6 @@ function renderLayerManager() {
       toggleSpatialLayer(item.id);
     });
 
-    // Informacion de la capa.
     const info = document.createElement('div');
     info.className = 'map-layer-info';
 
@@ -289,7 +417,6 @@ function renderLayerManager() {
     info.appendChild(name);
     info.appendChild(count);
 
-    // Boton de eliminacion.
     const deleteButton = document.createElement('button');
     deleteButton.className = 'map-layer-delete';
     deleteButton.type = 'button';
@@ -306,11 +433,61 @@ function renderLayerManager() {
 
     list.appendChild(row);
   });
+
+  // Grupo independiente de dibujos manuales.
+  if (drawingCount > 0) {
+    const row = document.createElement('div');
+    row.className = 'map-layer-item';
+
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = drawingsVisible;
+    checkbox.title = 'Mostrar u ocultar dibujos';
+
+    checkbox.addEventListener('change', () => {
+      toggleDrawingsVisibility();
+    });
+
+    const info = document.createElement('div');
+    info.className = 'map-layer-info';
+
+    const name = document.createElement('span');
+    name.className = 'map-layer-name';
+    name.textContent = 'Dibujos manuales';
+
+    const count = document.createElement('span');
+    count.className = 'map-layer-count';
+    count.textContent = `${drawingCount} entidades`;
+
+    info.appendChild(name);
+    info.appendChild(count);
+
+    const deleteButton = document.createElement('button');
+    deleteButton.className = 'map-layer-delete';
+    deleteButton.type = 'button';
+    deleteButton.textContent = '×';
+    deleteButton.title = 'Eliminar todos los dibujos';
+
+    deleteButton.addEventListener('click', () => {
+      clearDrawings();
+    });
+
+    row.appendChild(checkbox);
+    row.appendChild(info);
+    row.appendChild(deleteButton);
+
+    list.appendChild(row);
+  }
+
+  if (totalLayers === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'map-layers-empty';
+    empty.textContent = 'No hay capas espaciales cargadas';
+
+    list.appendChild(empty);
+  }
 }
 
-/**
- * Actualiza el contador superior del mapa y el panel.
- */
 function updateLayerCounter() {
   const badge = document.getElementById('mapLayerCount');
 
@@ -318,19 +495,18 @@ function updateLayerCounter() {
 
   if (!badge) return;
 
-  if (spatialLayers.length === 0) {
+  const queryCount = getVisibleFeatureCount();
+  const drawingCount = getDrawingCount();
+
+  if (spatialLayers.length === 0 && drawingCount === 0) {
     badge.textContent = 'Esri World Street Map (Limpio)';
     return;
   }
 
   badge.textContent =
-    `${getVisibleFeatureCount()} visibles / ` +
-    `${getTotalFeatureCount()} entidades (${spatialLayers.length} capas)`;
+    `${queryCount} resultados / ${drawingCount} dibujos`;
 }
 
-/**
- * Muestra u oculta una capa individual.
- */
 function toggleSpatialLayer(id) {
   const item = spatialLayers.find(layer => layer.id === id);
 
@@ -348,15 +524,12 @@ function toggleSpatialLayer(id) {
   fitMapBounds();
 
   console.log(
-    '[APInyc Leaflet] Visibilidad modificada:',
+    '[APInyc] Visibilidad modificada:',
     item.name,
     item.visible
   );
 }
 
-/**
- * Elimina una capa individual.
- */
 function removeSpatialLayer(id) {
   const index = spatialLayers.findIndex(layer => layer.id === id);
 
@@ -373,11 +546,12 @@ function removeSpatialLayer(id) {
   updateLayerCounter();
   fitMapBounds();
 
-  console.log('[APInyc Leaflet] Capa eliminada:', item.name);
+  console.log('[APInyc] Capa eliminada:', item.name);
 }
 
 /**
- * Limpia todas las capas de resultados espaciales.
+ * Limpia solamente las capas procedentes de consultas.
+ * Los dibujos manuales permanecen intactos.
  */
 function clearMap() {
   if (currentGeoJSONLayer) {
@@ -392,20 +566,34 @@ function clearMap() {
     mapInstance.setView(NYC_CENTER, NYC_ZOOM);
   }
 
-  console.log('[APInyc Leaflet] Todas las capas eliminadas.');
+  console.log(
+    '[APInyc] Consultas limpiadas. Los dibujos manuales se conservaron.'
+  );
 }
 
-/**
- * Ajusta la extension del mapa solamente a las capas visibles.
- */
 function fitMapBounds() {
   if (!mapInstance) return;
+
+  const visibleLayers = [];
 
   if (
     currentGeoJSONLayer &&
     currentGeoJSONLayer.getLayers().length > 0
   ) {
-    const bounds = currentGeoJSONLayer.getBounds();
+    visibleLayers.push(currentGeoJSONLayer);
+  }
+
+  if (
+    drawingsVisible &&
+    drawnItems &&
+    drawnItems.getLayers().length > 0
+  ) {
+    visibleLayers.push(drawnItems);
+  }
+
+  if (visibleLayers.length > 0) {
+    const combinedGroup = L.featureGroup(visibleLayers);
+    const bounds = combinedGroup.getBounds();
 
     if (bounds.isValid()) {
       mapInstance.fitBounds(bounds, {
@@ -424,47 +612,33 @@ function fitMapBounds() {
 // RENDERIZACION GEOJSON
 // ============================================================================
 
-/**
- * Agrega una FeatureCollection GeoJSON al mapa.
- *
- * Cada consulta se registra como una capa independiente.
- * Las consultas anteriores permanecen disponibles.
- *
- * @param {Object} geojson - FeatureCollection GeoJSON.
- * @param {string} layerName - Nombre descriptivo de la capa.
- */
 function addGeoJSON(geojson, layerName = 'Consulta espacial') {
   if (!mapInstance || !currentGeoJSONLayer) {
     initializeMap();
   }
 
   if (!mapInstance || !currentGeoJSONLayer) {
-    console.error('[APInyc Leaflet] No se pudo inicializar el mapa.');
+    console.error('[APInyc] No se pudo inicializar el mapa.');
     return null;
   }
 
   if (!geojson || typeof geojson !== 'object') {
-    console.warn('[APInyc Leaflet] GeoJSON invalido o nulo.');
+    console.warn('[APInyc] GeoJSON invalido o nulo.');
     return null;
   }
 
-  // Crear nueva capa GeoJSON.
   const geojsonLayer = L.geoJSON(geojson, {
 
-    // 1. Manejo de puntos y multipuntos.
     pointToLayer: function (feature, latlng) {
-      const isMulti =
+      const style =
         feature.geometry &&
-        feature.geometry.type === 'MultiPoint';
-
-      const style = isMulti
-        ? STYLES.multiPoint
-        : STYLES.point;
+        feature.geometry.type === 'MultiPoint'
+          ? STYLES.multiPoint
+          : STYLES.point;
 
       return L.circleMarker(latlng, style);
     },
 
-    // 2. Simbologia segun tipo geometrico.
     style: function (feature) {
       if (!feature || !feature.geometry) return {};
 
@@ -487,16 +661,15 @@ function addGeoJSON(geojson, layerName = 'Consulta espacial') {
       return {};
     },
 
-    // 3. Popups y eventos interactivos.
     onEachFeature: function (feature, layer) {
-      const popupHtml = createPopupContent(feature.properties);
+      layer.bindPopup(
+        createPopupContent(feature.properties),
+        {
+          maxWidth: 320,
+          className: 'apinyc-leaflet-popup'
+        }
+      );
 
-      layer.bindPopup(popupHtml, {
-        maxWidth: 320,
-        className: 'apinyc-leaflet-popup'
-      });
-
-      // Efecto visual al pasar el cursor.
       layer.on('mouseover', function () {
         if (layer.setStyle) {
           layer.setStyle({
@@ -507,17 +680,13 @@ function addGeoJSON(geojson, layerName = 'Consulta espacial') {
       });
 
       layer.on('mouseout', function () {
-        if (
-          geojsonLayer.resetStyle &&
-          typeof geojsonLayer.resetStyle === 'function'
-        ) {
+        if (geojsonLayer.resetStyle) {
           geojsonLayer.resetStyle(layer);
         }
       });
     }
   });
 
-  // Registrar la nueva capa.
   const layerId = nextSpatialLayerId++;
 
   const featureCount = Array.isArray(geojson.features)
@@ -532,59 +701,50 @@ function addGeoJSON(geojson, layerName = 'Consulta espacial') {
     visible: true
   });
 
-  // Agregar al grupo principal.
   currentGeoJSONLayer.addLayer(geojsonLayer);
 
-  // Actualizar administrador y contador.
   updateLayerCounter();
-
-  // Encuadrar los resultados visibles.
   fitMapBounds();
 
   console.log(
-    '[APInyc Leaflet] Nueva capa agregada.',
-    'Nombre:',
+    '[APInyc] Nueva capa agregada:',
     layerName,
     'Entidades:',
-    featureCount,
-    'Total acumulado:',
-    getTotalFeatureCount()
+    featureCount
   );
 
   return geojsonLayer;
 }
 
 // ============================================================================
-// DATOS DE DEMOSTRACION (FASE 5.2)
+// DATOS DE DEMOSTRACION
 // ============================================================================
 
 const DEMO_GEOJSON_DATA = {
-  type: "FeatureCollection",
+  type: 'FeatureCollection',
   features: [
 
-    // 1. Point: Estacion de metro.
     {
-      type: "Feature",
+      type: 'Feature',
       id: 1,
       geometry: {
-        type: "Point",
+        type: 'Point',
         coordinates: [-73.991069, 40.730054]
       },
       properties: {
-        name: "Astor Place (Demo)",
-        borough: "Manhattan",
-        routes: "6",
-        layer_type: "nyc_subway_stations",
-        tipo_geom: "Point"
+        name: 'Astor Place (Demo)',
+        borough: 'Manhattan',
+        routes: '6',
+        layer_type: 'nyc_subway_stations',
+        tipo_geom: 'Point'
       }
     },
 
-    // 2. MultiPoint: Accesos a nodo de transporte.
     {
-      type: "Feature",
+      type: 'Feature',
       id: 2,
       geometry: {
-        type: "MultiPoint",
+        type: 'MultiPoint',
         coordinates: [
           [-73.9873, 40.7558],
           [-73.9863, 40.7552],
@@ -592,19 +752,18 @@ const DEMO_GEOJSON_DATA = {
         ]
       },
       properties: {
-        name: "Accesos Times Square (Demo)",
-        borough: "Manhattan",
+        name: 'Accesos Times Square (Demo)',
+        borough: 'Manhattan',
         entradas_activas: 3,
-        tipo_geom: "MultiPoint"
+        tipo_geom: 'MultiPoint'
       }
     },
 
-    // 3. LineString: Segmento de calle.
     {
-      type: "Feature",
+      type: 'Feature',
       id: 3,
       geometry: {
-        type: "LineString",
+        type: 'LineString',
         coordinates: [
           [-73.9880, 40.7484],
           [-73.9870, 40.7505],
@@ -612,20 +771,19 @@ const DEMO_GEOJSON_DATA = {
         ]
       },
       properties: {
-        name: "Broadway Ave (Demo)",
-        borough: "Manhattan",
-        oneway: "YES",
-        layer_type: "nyc_streets",
-        tipo_geom: "LineString"
+        name: 'Broadway Ave (Demo)',
+        borough: 'Manhattan',
+        oneway: 'YES',
+        layer_type: 'nyc_streets',
+        tipo_geom: 'LineString'
       }
     },
 
-    // 4. MultiLineString: Tramo de linea ferrea.
     {
-      type: "Feature",
+      type: 'Feature',
       id: 4,
       geometry: {
-        type: "MultiLineString",
+        type: 'MultiLineString',
         coordinates: [
           [
             [-74.0025, 40.7397],
@@ -638,19 +796,18 @@ const DEMO_GEOJSON_DATA = {
         ]
       },
       properties: {
-        name: "Linea L - Tramo Manhattan (Demo)",
-        borough: "Manhattan",
-        routes: "L",
-        tipo_geom: "MultiLineString"
+        name: 'Linea L - Tramo Manhattan (Demo)',
+        borough: 'Manhattan',
+        routes: 'L',
+        tipo_geom: 'MultiLineString'
       }
     },
 
-    // 5. MultiPolygon: Limite de barrio.
     {
-      type: "Feature",
+      type: 'Feature',
       id: 5,
       geometry: {
-        type: "MultiPolygon",
+        type: 'MultiPolygon',
         coordinates: [
           [
             [
@@ -664,33 +821,32 @@ const DEMO_GEOJSON_DATA = {
         ]
       },
       properties: {
-        name: "SoHo (Demo)",
-        boroname: "Manhattan",
-        layer_type: "nyc_neighborhoods",
-        tipo_geom: "MultiPolygon"
+        name: 'SoHo (Demo)',
+        boroname: 'Manhattan',
+        layer_type: 'nyc_neighborhoods',
+        tipo_geom: 'MultiPolygon'
       }
     },
 
-    // 6. GeometryCollection: Complejo arquitectonico.
     {
-      type: "Feature",
+      type: 'Feature',
       id: 6,
       geometry: {
-        type: "GeometryCollection",
+        type: 'GeometryCollection',
         geometries: [
           {
-            type: "Point",
+            type: 'Point',
             coordinates: [-73.9772, 40.7527]
           },
           {
-            type: "LineString",
+            type: 'LineString',
             coordinates: [
               [-73.9785, 40.7520],
               [-73.9760, 40.7535]
             ]
           },
           {
-            type: "Polygon",
+            type: 'Polygon',
             coordinates: [
               [
                 [-73.9780, 40.7522],
@@ -704,20 +860,15 @@ const DEMO_GEOJSON_DATA = {
         ]
       },
       properties: {
-        name: "Grand Central Terminal Complex (Demo)",
-        borough: "Manhattan",
-        descripcion: "Punto central + pasaje + perimetro",
-        tipo_geom: "GeometryCollection"
+        name: 'Grand Central Terminal Complex (Demo)',
+        borough: 'Manhattan',
+        descripcion: 'Punto central + pasaje + perimetro',
+        tipo_geom: 'GeometryCollection'
       }
     }
   ]
 };
 
-/**
- * Carga los datos de demostracion.
- *
- * Primero limpia las consultas anteriores.
- */
 function loadDemoData() {
   clearMap();
 
