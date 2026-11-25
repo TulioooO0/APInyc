@@ -11,9 +11,17 @@ logger = logging.getLogger("app.services.query")
 
 MAX_ROWS = 500
 DEFAULT_TIMEOUT_MS = 10000
+DRAWING_4326_SQL = "ST_SetSRID(ST_GeomFromGeoJSON(%s::text), 4326)"
+DRAWING_26918_SQL = f"ST_Transform({DRAWING_4326_SQL}, 26918)"
 
 
-def execute_readonly_query(sql: str) -> dict[str, Any]:
+class InvalidDrawingGeometry(ValueError):
+    """PostGIS rechazó la geometría recibida."""
+
+
+def execute_readonly_query(
+    sql: str, params: tuple[Any, ...] | None = None, *, drawing_geojson: str | None = None
+) -> dict[str, Any]:
     """
     Ejecuta una consulta previamente validada dentro de una
     transacción de solo lectura y con límites de tiempo y resultados.
@@ -51,10 +59,25 @@ def execute_readonly_query(sql: str) -> dict[str, Any]:
                     (str(timeout_ms),),
                 )
 
+                if drawing_geojson is not None:
+                    try:
+                        cur.execute(
+                            "SELECT CASE WHEN NOT ST_IsEmpty(geom) AND ST_IsValid(geom) "
+                            "THEN ST_IsValid(ST_Transform(geom, 26918)) ELSE FALSE END AS valid "
+                            f"FROM (SELECT {DRAWING_4326_SQL} AS geom) AS drawing",
+                            (drawing_geojson,),
+                        )
+                        if not cur.fetchone()["valid"]:
+                            raise InvalidDrawingGeometry("El dibujo está vacío o no es válido para PostGIS.")
+                    except PsycopgError as exc:
+                        if not exc.sqlstate or exc.sqlstate == "57014":
+                            raise
+                        raise InvalidDrawingGeometry("PostGIS no pudo interpretar o proyectar el dibujo.") from None
+
                 # 4. Validación de sintaxis, tablas, columnas y funciones
                 # mediante el planificador de PostgreSQL.
                 try:
-                    cur.execute("EXPLAIN (FORMAT JSON) " + sql)
+                    cur.execute("EXPLAIN (FORMAT JSON) " + sql, params)
                     cur.fetchone()
 
                 except PsycopgError as exc:
@@ -70,7 +93,7 @@ def execute_readonly_query(sql: str) -> dict[str, Any]:
                     ) from exc
 
                 # 5. Ejecutar la consulta original.
-                cur.execute(sql)
+                cur.execute(sql, params)
 
                 if cur.description is None:
                     raise ValueError(

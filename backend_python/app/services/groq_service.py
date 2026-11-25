@@ -6,6 +6,7 @@ from groq import Groq
 
 from app.config import settings
 from app.database import inspect_real_schema, get_db_connection
+from app.services.drawing_query import DrawingIntent
 from app.services.sql_validator import validate_readonly_sql, clean_raw_sql
 
 logger = logging.getLogger("app.services.groq")
@@ -137,6 +138,46 @@ def _build_schema_context() -> str:
 def _clean_sql(response_text: str) -> str:
     """Función de compatibilidad que delega en clean_raw_sql."""
     return clean_raw_sql(response_text)
+
+
+def interpret_drawing_question(question: str) -> DrawingIntent:
+    """Interpreta solo el texto; el dibujo nunca se envía a Groq."""
+    if not settings.GROQ_API_KEY:
+        raise RuntimeError("Groq no está configurado.")
+
+    client = Groq(api_key=settings.GROQ_API_KEY)
+    response = client.chat.completions.create(
+        model=settings.GROQ_MODEL,
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    "Traduce una pregunta acerca de un dibujo seleccionado a un objeto JSON. "
+                    "Nunca generes SQL. layer debe ser una de: stations (estaciones de metro), "
+                    "streets (calles), neighborhoods (barrios), census_blocks (manzanas censales), "
+                    "homicides (homicidios). operation debe ser intersects (intersección con "
+                    "el dibujo) o within_distance (proximidad al dibujo). mode debe ser list o count. "
+                    "Para within_distance, distance_m debe ser la distancia indicada explícitamente "
+                    "por el usuario, convertida a metros; no inventes valores. Para intersects usa "
+                    "distance_m: null. Si falta información o se pide otra operación, incluidos "
+                    "buffers, contención estricta, filtros adicionales o múltiples capas, responde {}."
+                ),
+            },
+            {"role": "user", "content": question},
+        ],
+        response_format={"type": "json_object"},
+        temperature=0,
+        max_tokens=1200,
+    )
+
+    content = response.choices[0].message.content if response.choices else None
+    try:
+        return DrawingIntent.model_validate_json(content or "{}")
+    except ValueError:
+        raise ValueError(
+            "Con dibujos, pide listar o contar una capa que intersecte el dibujo "
+            "o esté a una distancia explícita en metros o kilómetros."
+        ) from None
 
 
 def generate_sql(question: str) -> str:

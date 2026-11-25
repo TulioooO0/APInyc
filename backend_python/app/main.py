@@ -2,8 +2,11 @@ import time
 import logging
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from app.config import settings
 from app.database import (
     open_pool,
@@ -19,11 +22,13 @@ from app.schemas import (
     TablesResponse,
     TableInfo,
     ColumnInfo,
+    DrawingGeometry,
     QueryRequest,
     QueryResponse
 )
-from app.services.groq_service import generate_sql
-from app.services.query_service import execute_readonly_query
+from app.services.drawing_query import prepare_drawing_query
+from app.services.groq_service import generate_sql, interpret_drawing_question
+from app.services.query_service import InvalidDrawingGeometry, execute_readonly_query
 from app.services.geojson_service import rows_to_geojson
 from app.services.distance_parser import (
     is_buffer_intent,
@@ -84,6 +89,17 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def drawing_validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path == "/api/query" and any(
+        error["loc"][:2] == ("body", "geometry") for error in exc.errors()
+    ):
+        # No devolver coordenadas inválidas en el error (pueden incluir NaN o infinito).
+        detail = [{key: error[key] for key in ("loc", "msg", "type")} for error in exc.errors()]
+        return JSONResponse(status_code=422, content={"detail": detail})
+    return await request_validation_exception_handler(request, exc)
 
 
 def get_uptime_formatted() -> str:
@@ -175,11 +191,13 @@ def get_tables():
 def _execute_query_pipeline(
     sql_question: str,
     user_display_question: str,
-    start_time: float
+    start_time: float,
+    *,
+    geometry: DrawingGeometry | None = None,
 ) -> tuple[bool, QueryResponse]:
     """
     Pipeline canónico único de ejecución segura para todas las consultas:
-    1. Traduce la pregunta a SQL mediante generate_sql() (validado por sql_validator).
+    1. Traduce la pregunta a SQL o selecciona una plantilla parametrizada si hay dibujo.
     2. Ejecuta la consulta de solo lectura mediante execute_readonly_query()
        (SET TRANSACTION READ ONLY, statement_timeout, EXPLAIN FORMAT JSON, MAX_ROWS).
     3. Transforma los resultados a GeoJSON FeatureCollection conforme a RFC 7946.
@@ -187,8 +205,14 @@ def _execute_query_pipeline(
     """
     generated_sql = None
     try:
-        generated_sql = generate_sql(sql_question)
-        result = execute_readonly_query(generated_sql)
+        if geometry is None:
+            generated_sql = generate_sql(sql_question)
+            result = execute_readonly_query(generated_sql)
+        else:
+            intent = interpret_drawing_question(sql_question)
+            geojson = geometry.model_dump_json()
+            generated_sql, params = prepare_drawing_query(sql_question, intent, geojson)
+            result = execute_readonly_query(generated_sql, params, drawing_geojson=geojson)
 
         # Transformación espacial automática a GeoJSON FeatureCollection conforme a RFC 7946
         geojson_data, is_spatial = rows_to_geojson(
@@ -204,6 +228,7 @@ def _execute_query_pipeline(
             sql=generated_sql,
             modelUsed=settings.GROQ_MODEL,
             rowCount=result["rowCount"],
+            truncated=result["truncated"],
             isSpatial=is_spatial,
             data=result["rows"],
             geojson=geojson_data,
@@ -211,6 +236,9 @@ def _execute_query_pipeline(
             error=None,
             needsClarification=False
         )
+
+    except InvalidDrawingGeometry as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     except ValueError as exc:
         logger.warning("Consulta rechazada: %s", str(exc))
@@ -256,6 +284,12 @@ def natural_language_query(request: QueryRequest):
     Soporta aclaraciones conversacionales para operaciones ST_Buffer sin distancia.
     """
     start = time.perf_counter()
+
+    if request.geometry is not None:
+        _, response = _execute_query_pipeline(
+            request.question, request.question, start, geometry=request.geometry
+        )
+        return response
 
     # -------------------------------------------------------------
     # RUTA 1: RESPUESTA A UNA ACLARACIÓN PENDIENTE

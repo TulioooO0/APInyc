@@ -33,6 +33,12 @@ let nextSpatialLayerId = 1;
 let drawnItems = null;
 let drawingControl = null;
 let drawingsVisible = true;
+const drawingMetadata = new WeakMap();
+const drawingLabels = { marker: 'Punto', polyline: 'Línea', polygon: 'Polígono' };
+const drawingCounters = { marker: 0, polyline: 0, polygon: 0 };
+let nextDrawingId = 1;
+let drawingHighlight = null;
+let drawingToolActive = false;
 
 // Centro inicial de Nueva York.
 const NYC_CENTER = [40.7128, -74.0060];
@@ -192,6 +198,7 @@ function initializeMap(containerId = 'map') {
 
   // Inicializar herramientas si Leaflet.Draw esta disponible.
   initializeDrawingTools();
+  initializeDrawingSelection();
 
   updateLayerCounter();
 
@@ -260,46 +267,43 @@ function initializeDrawingTools() {
 
   // Cuando se termina un dibujo.
   mapInstance.on(L.Draw.Event.CREATED, function (event) {
-    const layer = event.layer;
-
-    const type = event.layerType;
-
-    layer._apinycDrawingType = type;
-
-    if (type === 'marker') {
-      layer.bindPopup(
-        '<strong>Dibujo manual</strong><br>Punto'
-      );
-    } else if (type === 'polyline') {
-      layer.bindPopup(
-        '<strong>Dibujo manual</strong><br>Línea'
-      );
-    } else if (type === 'polygon') {
-      layer.bindPopup(
-        '<strong>Dibujo manual</strong><br>Polígono'
-      );
-    }
-
-    drawnItems.addLayer(layer);
-
+    registerDrawing(event.layer, event.layerType);
     updateLayerCounter();
-
-    console.log('[APInyc] Dibujo creado:', type);
   });
 
-  // Cuando se editan geometrías.
-  mapInstance.on(L.Draw.Event.EDITED, function () {
+  const refreshDrawingState = () => {
     updateLayerCounter();
-    console.log('[APInyc] Dibujos editados.');
-  });
-
-  // Cuando se eliminan geometrías desde Leaflet.Draw.
-  mapInstance.on(L.Draw.Event.DELETED, function () {
-    updateLayerCounter();
-    console.log('[APInyc] Dibujos eliminados.');
-  });
+    updateDrawingHighlight();
+  };
+  mapInstance.on(L.Draw.Event.EDITED, refreshDrawingState);
+  mapInstance.on(L.Draw.Event.DELETED, refreshDrawingState);
+  for (const event of [L.Draw.Event.EDITSTART, L.Draw.Event.DELETESTART]) {
+    mapInstance.on(event, () => {
+      drawingToolActive = true;
+      updateDrawingHighlight();
+    });
+  }
+  for (const event of [L.Draw.Event.EDITSTOP, L.Draw.Event.DELETESTOP]) {
+    mapInstance.on(event, () => {
+      drawingToolActive = false;
+      refreshDrawingState();
+    });
+  }
 
   console.log('[APInyc] Herramientas de dibujo activadas.');
+}
+
+function registerDrawing(layer, type) {
+  if (!drawingMetadata.has(layer)) {
+    drawingMetadata.set(layer, {
+      id: `drawing-${nextDrawingId++}`,
+      name: `${drawingLabels[type]} ${++drawingCounters[type]}`
+    });
+    const label = document.createElement('strong');
+    label.textContent = drawingMetadata.get(layer).name;
+    layer.bindPopup(label);
+  }
+  drawnItems.addLayer(layer);
 }
 
 /**
@@ -319,6 +323,7 @@ function clearDrawings() {
   drawnItems.clearLayers();
 
   updateLayerCounter();
+  updateDrawingHighlight();
 
   console.log('[APInyc] Todos los dibujos manuales eliminados.');
 }
@@ -338,6 +343,7 @@ function toggleDrawingsVisibility() {
   }
 
   updateLayerCounter();
+  updateDrawingHighlight();
 }
 
 /**
@@ -345,14 +351,109 @@ function toggleDrawingsVisibility() {
  * La exportacion es local: no guarda nada en PostgreSQL.
  */
 function getDrawingsGeoJSON() {
-  if (!drawnItems) {
+  const features = (drawnItems ? drawnItems.getLayers() : []).map(layer => {
+    const feature = layer.toGeoJSON();
+    const { id, name } = drawingMetadata.get(layer);
     return {
-      type: 'FeatureCollection',
-      features: []
+      ...feature,
+      properties: { ...feature.properties, drawing_id: id, name, geometry_type: feature.geometry.type }
     };
-  }
+  });
+  return { type: 'FeatureCollection', features };
+}
 
-  return drawnItems.toGeoJSON();
+function initializeDrawingSelection() {
+  const select = document.getElementById('drawingSelection');
+  const rename = document.getElementById('btnRenameDrawing');
+  select?.addEventListener('change', () => {
+    if (getSelectedDrawing() && !drawingsVisible) toggleDrawingsVisibility();
+    updateDrawingRenameButton();
+    updateDrawingHighlight(true);
+  });
+  rename?.addEventListener('click', () => {
+    const layer = getSelectedDrawing();
+    if (!layer) return;
+    const metadata = drawingMetadata.get(layer);
+    const name = window.prompt('Nombre del dibujo', metadata.name)?.trim();
+    if (!name) return;
+    metadata.name = name.slice(0, 80);
+    layer.getPopup().getContent().textContent = metadata.name;
+    updateDrawingSelector();
+  });
+}
+
+function updateDrawingRenameButton() {
+  const rename = document.getElementById('btnRenameDrawing');
+  if (rename) rename.disabled = !getSelectedDrawing();
+}
+
+function updateDrawingSelector() {
+  const select = document.getElementById('drawingSelection');
+  if (!select) return;
+
+  const previous = select.value;
+  select.options.length = 1;
+  for (const layer of drawnItems ? drawnItems.getLayers() : []) {
+    const { id, name } = drawingMetadata.get(layer);
+    const option = document.createElement('option');
+    option.value = id;
+    option.textContent = name;
+    select.appendChild(option);
+  }
+  if ([...select.options].some(option => option.value === previous)) {
+    select.value = previous;
+  } else {
+    select.value = '';
+  }
+  updateDrawingRenameButton();
+}
+
+function getSelectedDrawing() {
+  const select = document.getElementById('drawingSelection');
+  if (!drawnItems || !select?.value) return null;
+  return drawnItems.getLayers().find(layer => drawingMetadata.get(layer).id === select.value) ?? null;
+}
+
+function getSelectedDrawingGeometry() {
+  return getSelectedDrawing()?.toGeoJSON(false).geometry ?? null;
+}
+
+function updateDrawingHighlight(center = false) {
+  if (!mapInstance) return;
+  if (drawingHighlight) {
+    mapInstance.removeLayer(drawingHighlight);
+    drawingHighlight = null;
+  }
+  const layer = getSelectedDrawing();
+  if (!layer || !drawingsVisible || drawingToolActive) return;
+
+  const style = { color: '#fde047', weight: 5, opacity: 1, fill: false };
+  drawingHighlight = L.geoJSON(layer.toGeoJSON(false), {
+    interactive: false,
+    style,
+    pointToLayer: (_, latlng) => L.circleMarker(latlng, { ...style, radius: 16, interactive: false })
+  }).addTo(mapInstance);
+
+  if (center) {
+    if (typeof layer.getLatLng === 'function') {
+      mapInstance.panTo(layer.getLatLng());
+    } else {
+      const bounds = layer.getBounds();
+      if (bounds.isValid()) mapInstance.fitBounds(bounds, { padding: [45, 45], maxZoom: 16 });
+    }
+  }
+}
+
+function getExportGeoJSON(mode) {
+  const features = mode === 'drawings' || mode === 'both'
+    ? [...getDrawingsGeoJSON().features]
+    : [];
+  if (mode === 'results' || mode === 'both') {
+    for (const item of spatialLayers) {
+      if (!item.isDemo) features.push(...item.geojson.features);
+    }
+  }
+  return { type: 'FeatureCollection', features };
 }
 
 // ============================================================================
@@ -491,6 +592,7 @@ function renderLayerManager() {
 function updateLayerCounter() {
   const badge = document.getElementById('mapLayerCount');
 
+  updateDrawingSelector();
   renderLayerManager();
 
   if (!badge) return;
@@ -612,7 +714,7 @@ function fitMapBounds() {
 // RENDERIZACION GEOJSON
 // ============================================================================
 
-function addGeoJSON(geojson, layerName = 'Consulta espacial') {
+function addGeoJSON(geojson, layerName = 'Consulta espacial', { isDemo = false } = {}) {
   if (!mapInstance || !currentGeoJSONLayer) {
     initializeMap();
   }
@@ -697,6 +799,8 @@ function addGeoJSON(geojson, layerName = 'Consulta espacial') {
     id: layerId,
     name: String(layerName || 'Consulta espacial').slice(0, 100),
     layer: geojsonLayer,
+    geojson: geojson.type === 'FeatureCollection' ? geojson : geojsonLayer.toGeoJSON(),
+    isDemo,
     featureCount: featureCount,
     visible: true
   });
@@ -874,6 +978,7 @@ function loadDemoData() {
 
   return addGeoJSON(
     DEMO_GEOJSON_DATA,
-    'Datos de demostracion'
+    'Datos de demostracion',
+    { isDemo: true }
   );
 }

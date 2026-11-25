@@ -577,6 +577,22 @@ body, html {
   color: var(--text-muted);
 }
 
+.drawing-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.4rem;
+}
+
+.drawing-controls select {
+  max-width: 100%;
+}
+
+.drawing-controls button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 /* ==========================================================================
    Columna Derecha: Panel Cartográfico (Leaflet)
    ========================================================================== */
@@ -590,13 +606,15 @@ body, html {
 }
 
 .map-toolbar {
-  height: 48px;
+  min-height: 48px;
   background-color: var(--bg-secondary);
   border-bottom: 1px solid var(--border-color);
   display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
   align-items: center;
   justify-content: space-between;
-  padding: 0 1rem;
+  padding: 0.35rem 1rem;
 }
 
 .toolbar-left {
@@ -623,6 +641,7 @@ body, html {
 
 .toolbar-right {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.4rem;
 }
 

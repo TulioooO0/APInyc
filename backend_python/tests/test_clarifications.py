@@ -593,6 +593,37 @@ def test_api_query_h6_and_h7_successful_resolution():
         assert clarification_store.get(cid) is None
 
 
+@pytest.mark.parametrize("distance", ["5", "50"])
+def test_api_query_accepts_short_numeric_clarification(distance):
+    client = TestClient(app)
+    question = "Genera un buffer alrededor de SoHo"
+    mock_sql = "SELECT 1 AS total"
+    mock_db_result = {
+        "columns": ["total"],
+        "rows": [{"total": 1}],
+        "rowCount": 1,
+        "truncated": False
+    }
+
+    with patch("app.main.generate_sql", return_value=mock_sql) as mock_groq, \
+         patch("app.main.execute_readonly_query", return_value=mock_db_result) as mock_db:
+        assert client.post("/api/query", json={"question": distance}).status_code == 422
+        initial = client.post("/api/query", json={"question": question})
+        assert initial.json()["needsClarification"] is True
+        cid = initial.json()["clarificationId"]
+
+        response = client.post(
+            "/api/query", json={"question": distance, "clarificationId": cid}
+        )
+
+        assert response.status_code == 200
+        assert response.json()["success"] is True
+        assert response.json()["needsClarification"] is False
+        mock_groq.assert_called_once_with(f"{question} con un buffer de {distance}.0 metros")
+        mock_db.assert_called_once_with(mock_sql)
+        assert clarification_store.get(cid) is None
+
+
 def test_api_query_concurrent_request_rejected():
     """Verifica que una segunda petición simultánea con el mismo clarificationId sea rechazada."""
     clarification_store.clear_all()
@@ -611,7 +642,8 @@ def test_api_query_concurrent_request_rejected():
     assert "ya se está procesando en una solicitud simultánea" in data["error"]
 
 
-def test_api_query_normal_query_regression():
+@pytest.mark.parametrize("truncated", [False, True])
+def test_api_query_normal_query_regression(truncated):
     """
     Verifica que consultas normales que no involucran buffers continúen
     ejecutándose directamente sin solicitar aclaraciones.
@@ -623,7 +655,7 @@ def test_api_query_normal_query_regression():
         "columns": ["total"],
         "rows": [{"total": 491}],
         "rowCount": 1,
-        "truncated": False
+        "truncated": truncated
     }
 
     with patch("app.main.generate_sql", return_value=mock_sql) as mock_groq, \
@@ -640,6 +672,7 @@ def test_api_query_normal_query_regression():
         assert data["success"] is True
         assert data["needsClarification"] is False
         assert data["rowCount"] == 1
+        assert data["truncated"] is truncated
         assert data["sql"] == mock_sql
 
         mock_groq.assert_called_once_with("¿Cuántas estaciones de metro hay en Manhattan?")

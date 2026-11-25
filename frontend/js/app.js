@@ -35,6 +35,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnFitBounds = document.getElementById('btnFitBounds');
   const btnClearMap = document.getElementById('btnClearMap');
   const btnDemoData = document.getElementById('btnDemoData');
+  const btnExportGeoJSON = document.getElementById('btnExportGeoJSON');
+  const geoJSONExportMode = document.getElementById('geoJSONExportMode');
 
   const mapLayerCount = document.getElementById('mapLayerCount');
 
@@ -158,20 +160,61 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  if (btnClearMap) {
-    btnClearMap.addEventListener('click', () => {
-      if (typeof clearMap === 'function') {
-        clearMap();
+  // Limpiar capas de resultados
+if (btnClearMap) {
+  btnClearMap.addEventListener('click', () => {
+    if (typeof clearMap === 'function') {
+      clearMap();
 
-        if (mapLayerCount) {
-          mapLayerCount.textContent = 'Esri World Street Map';
-        }
-
-        showToast('Capas de resultados eliminadas');
+      if (mapLayerCount) {
+        mapLayerCount.textContent = 'Esri World Street Map';
       }
-    });
-  }
 
+      showToast('Capas de resultados eliminadas');
+    }
+  });
+}
+
+// Exportar dibujos, resultados o ambos a GeoJSON
+if (btnExportGeoJSON) {
+  btnExportGeoJSON.addEventListener('click', () => {
+
+    if (typeof getExportGeoJSON !== 'function') {
+      showToast('No se pudo acceder a las capas');
+      return;
+    }
+
+    const mode = geoJSONExportMode?.value || 'drawings';
+    const geojson = getExportGeoJSON(mode);
+
+    if (geojson.features.length === 0) {
+      showToast('No hay geometrías para exportar en esta modalidad');
+      return;
+    }
+
+    const contenido = JSON.stringify(geojson, null, 2);
+
+    const blob = new Blob(
+      [contenido],
+      { type: 'application/geo+json;charset=utf-8' }
+    );
+
+    const url = URL.createObjectURL(blob);
+    const enlace = document.createElement('a');
+
+    enlace.href = url;
+    const names = { drawings: 'dibujos', results: 'resultados', both: 'dibujos_y_resultados' };
+    enlace.download = `APInyc_${names[mode]}_${new Date().toISOString().slice(0, 10)}.geojson`;
+
+    document.body.appendChild(enlace);
+    enlace.click();
+    document.body.removeChild(enlace);
+
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+    showToast(`${geojson.features.length} geometrías exportadas correctamente`);
+  });
+}
   // --------------------------------------------------
   // 6. Sugerencias rápidas
   // --------------------------------------------------
@@ -396,6 +439,10 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       try {
+        if (!activeClarificationId && typeof getSelectedDrawingGeometry === 'function') {
+          const geometry = getSelectedDrawingGeometry();
+          if (geometry) requestPayload.geometry = geometry;
+        }
         const response = await fetch(`${API_BASE_URL}/api/query`, {
           method: 'POST',
           headers: {
@@ -409,8 +456,11 @@ document.addEventListener('DOMContentLoaded', () => {
         loadingMessage.remove();
 
         if (!response.ok) {
+          const detail = requestPayload.geometry && Array.isArray(result.detail)
+            ? result.detail.map(item => item.msg).join(' ')
+            : result.detail;
           throw new Error(
-            result.detail || result.error || `Error HTTP ${response.status}`
+            detail || result.error || `Error HTTP ${response.status}`
           );
         }
 
