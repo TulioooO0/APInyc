@@ -4,7 +4,9 @@
 <html lang="es">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#0f172a">
+  <link rel="manifest" href="/manifest.webmanifest">
   <title>APInyc — Chatbot Geoespacial PostGIS</title>
 
   <!-- Leaflet CSS -->
@@ -144,12 +146,14 @@
                 type="text"
                 id="queryInput"
                 class="query-input"
+                aria-label="Pregunta sobre Nueva York"
                 placeholder="Escribe una pregunta sobre Nueva York en lenguaje natural..."
                 autocomplete="off"
+                enterkeyhint="send"
                 maxlength="1000"
               />
 
-              <button type="submit" class="btn-send" id="btnSend" title="Enviar pregunta">
+              <button type="submit" class="btn-send" id="btnSend" aria-label="Enviar pregunta" title="Enviar pregunta">
                 <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
                   <line x1="22" y1="2" x2="11" y2="13"></line>
                   <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
@@ -180,7 +184,7 @@
             <span class="map-subtag" id="mapLayerCount">Esri World Street Map</span>
           </div>
 
-          <div class="toolbar-right">
+          <div class="toolbar-right" role="group" aria-label="Herramientas del mapa">
 
             <button class="map-tool-btn" id="btnDemoData" title="Cargar 6 tipos de geometrías de prueba">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
@@ -233,7 +237,9 @@
           <!-- Administrador de capas -->
           <div class="map-layers-panel" id="mapLayersPanel">
             <div class="map-layers-header">
-              <span>CAPAS DEL MAPA</span>
+              <span class="map-layers-title">CAPAS DEL MAPA</span>
+              <button type="button" id="mapLayersToggle" class="map-layers-toggle"
+                aria-expanded="false" aria-controls="mapLayersList">Capas</button>
               <span id="mapLayersTotal">0</span>
             </div>
 

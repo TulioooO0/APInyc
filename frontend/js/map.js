@@ -202,6 +202,13 @@ function initializeMap(containerId = 'map') {
 
   updateLayerCounter();
 
+  // También detecta cambios de tamaño que no generan un resize de window:
+  // pestañas, teclado, rotación y cambios de altura de la barra del visor.
+  if (typeof ResizeObserver === 'function') {
+    const observer = new ResizeObserver(() => invalidateMapSize());
+    observer.observe(container);
+  }
+
   console.log('[APInyc] Mapa inicializado correctamente.');
 
   return mapInstance;
@@ -212,8 +219,9 @@ function getMapInstance() {
 }
 
 function invalidateMapSize() {
-  if (mapInstance) {
-    mapInstance.invalidateSize();
+  const container = mapInstance?.getContainer();
+  if (container?.clientWidth && container.clientHeight) {
+    mapInstance.invalidateSize({ debounceMoveend: true });
   }
 }
 

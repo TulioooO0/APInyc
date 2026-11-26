@@ -99,6 +99,7 @@ if not settings.is_production:
 FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
 app.mount("/css", StaticFiles(directory=FRONTEND_DIR / "css"), name="css")
 app.mount("/js", StaticFiles(directory=FRONTEND_DIR / "js"), name="js")
+app.mount("/icons", StaticFiles(directory=FRONTEND_DIR / "icons"), name="icons")
 
 
 @app.exception_handler(RequestValidationError)
@@ -124,6 +125,25 @@ def get_uptime_formatted() -> str:
 def root():
     """Mostrar el visor geoespacial de APInyc."""
     return FileResponse(FRONTEND_DIR / "index.html")
+
+
+@app.get("/manifest.webmanifest", include_in_schema=False)
+def web_manifest():
+    return FileResponse(FRONTEND_DIR / "manifest.webmanifest", media_type="application/manifest+json")
+
+
+@app.get("/sw.js", include_in_schema=False)
+def service_worker():
+    return FileResponse(
+        FRONTEND_DIR / "sw.js",
+        media_type="text/javascript",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@app.get("/offline.html", include_in_schema=False)
+def offline_page():
+    return FileResponse(FRONTEND_DIR / "offline.html", media_type="text/html")
 
 
 @app.get("/health/live", include_in_schema=False)

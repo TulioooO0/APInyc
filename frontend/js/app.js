@@ -15,6 +15,27 @@ const DEFAULT_INPUT_PLACEHOLDER = 'Escribe una pregunta sobre Nueva York en leng
 const CLARIFICATION_INPUT_PLACEHOLDER = 'Indica la distancia del buffer (ej: 500 metros, 1 km)...';
 
 document.addEventListener('DOMContentLoaded', () => {
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch((error) => {
+      console.warn('[APInyc] No se pudo registrar el service worker.', error);
+    });
+  }
+
+  // Respaldo para navegadores en los que el teclado solo reduce el viewport visual.
+  const viewport = typeof window !== 'undefined' ? window.visualViewport : null;
+  if (viewport) {
+    const syncViewportHeight = () => {
+      const style = document.documentElement.style;
+      if (viewport.scale === 1) {
+        style.setProperty('--mobile-viewport-height', `${viewport.height}px`);
+      } else {
+        style.removeProperty('--mobile-viewport-height');
+      }
+    };
+    viewport.addEventListener('resize', syncViewportHeight);
+    syncViewportHeight();
+  }
+
   // --------------------------------------------------
   // 1. Referencias HTML
   // --------------------------------------------------
@@ -126,15 +147,25 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     tabMapBtn.addEventListener('click', () => {
+      if (queryInput && document.activeElement === queryInput) queryInput.blur();
       tabMapBtn.classList.add('active');
       tabChatBtn.classList.remove('active');
       mainLayout.classList.add('view-map');
 
-      setTimeout(() => {
+      requestAnimationFrame(() => {
         if (typeof invalidateMapSize === 'function') {
           invalidateMapSize();
         }
-      }, 150);
+      });
+    });
+  }
+
+  const mapLayersToggle = document.getElementById('mapLayersToggle');
+  const mapLayersPanel = document.getElementById('mapLayersPanel');
+  if (mapLayersToggle && mapLayersPanel) {
+    mapLayersToggle.addEventListener('click', () => {
+      const expanded = mapLayersPanel.classList.toggle('is-expanded');
+      mapLayersToggle.setAttribute('aria-expanded', String(expanded));
     });
   }
 
