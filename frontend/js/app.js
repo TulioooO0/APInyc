@@ -1,16 +1,16 @@
-/**
- * APInyc — Integración Frontend / FastAPI
+﻿/**
+ * APInyc â€” IntegraciÃ³n Frontend / FastAPI
  * Etapa 5.3
  *
  * Conecta el chat con el backend Python y presenta:
  * - SQL generado por Groq.
  * - Resultados tabulares.
- * - Información de ejecución.
+ * - InformaciÃ³n de ejecuciÃ³n.
  * - GeoJSON en Leaflet.
- * - Estado real de conexión con la API.
+ * - Estado real de conexiÃ³n con la API.
  */
 
-const API_BASE_URL = 'http://127.0.0.1:3000';
+const API_BASE_URL = '';
 const DEFAULT_INPUT_PLACEHOLDER = 'Escribe una pregunta sobre Nueva York en lenguaje natural...';
 const CLARIFICATION_INPUT_PLACEHOLDER = 'Indica la distancia del buffer (ej: 500 metros, 1 km)...';
 
@@ -44,13 +44,13 @@ document.addEventListener('DOMContentLoaded', () => {
   let pendingClarification = null;
 
   // --------------------------------------------------
-  // 2. Inicialización del mapa
+  // 2. InicializaciÃ³n del mapa
   // --------------------------------------------------
 
   if (typeof initializeMap === 'function') {
     initializeMap('map');
   } else {
-    console.warn('[APInyc] No se encontró initializeMap().');
+    console.warn('[APInyc] No se encontrÃ³ initializeMap().');
   }
 
   if (mapLayerCount) {
@@ -58,7 +58,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // --------------------------------------------------
-  // 3. Estado de conexión con FastAPI
+  // 3. Estado de conexiÃ³n con FastAPI
   // --------------------------------------------------
 
   async function checkAPIConnection() {
@@ -94,7 +94,7 @@ document.addEventListener('DOMContentLoaded', () => {
         dot.style.boxShadow = '0 0 6px #22c55e';
       }
 
-      connectionStatus.title = 'Conexión con FastAPI disponible';
+      connectionStatus.title = 'ConexiÃ³n con FastAPI disponible';
 
     } catch (error) {
       if (statusText) {
@@ -108,14 +108,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
       connectionStatus.title = 'No se pudo conectar con FastAPI';
 
-      console.error('[APInyc] Error de conexión:', error);
+      console.error('[APInyc] Error de conexiÃ³n:', error);
     }
   }
 
   checkAPIConnection();
 
   // --------------------------------------------------
-  // 4. Navegación móvil
+  // 4. NavegaciÃ³n mÃ³vil
   // --------------------------------------------------
 
   if (tabChatBtn && tabMapBtn && mainLayout) {
@@ -146,7 +146,7 @@ document.addEventListener('DOMContentLoaded', () => {
     btnDemoData.addEventListener('click', () => {
       if (typeof loadDemoData === 'function') {
         loadDemoData();
-        showToast('Geometrías de prueba cargadas');
+        showToast('GeometrÃ­as de prueba cargadas');
       }
     });
   }
@@ -155,7 +155,7 @@ document.addEventListener('DOMContentLoaded', () => {
     btnFitBounds.addEventListener('click', () => {
       if (typeof fitMapBounds === 'function') {
         fitMapBounds();
-        showToast('Extensión ajustada al contenido');
+        showToast('ExtensiÃ³n ajustada al contenido');
       }
     });
   }
@@ -188,7 +188,7 @@ if (btnExportGeoJSON) {
     const geojson = getExportGeoJSON(mode);
 
     if (geojson.features.length === 0) {
-      showToast('No hay geometrías para exportar en esta modalidad');
+      showToast('No hay geometrÃ­as para exportar en esta modalidad');
       return;
     }
 
@@ -212,11 +212,11 @@ if (btnExportGeoJSON) {
 
     setTimeout(() => URL.revokeObjectURL(url), 1000);
 
-    showToast(`${geojson.features.length} geometrías exportadas correctamente`);
+    showToast(`${geojson.features.length} geometrÃ­as exportadas correctamente`);
   });
 }
   // --------------------------------------------------
-  // 6. Sugerencias rápidas
+  // 6. Sugerencias rÃ¡pidas
   // --------------------------------------------------
 
   if (quickSuggestions && queryInput) {
@@ -228,7 +228,7 @@ if (btnExportGeoJSON) {
       const queryText = chip.getAttribute('data-query');
 
       if (queryText) {
-        // Si hay una aclaración activa, se cancela limpiamente para dar paso a la nueva consulta
+        // Si hay una aclaraciÃ³n activa, se cancela limpiamente para dar paso a la nueva consulta
         if (pendingClarification) {
           clearPendingClarification(false);
         }
@@ -240,7 +240,7 @@ if (btnExportGeoJSON) {
   }
 
   // --------------------------------------------------
-  // 7. Gestión de Aclaraciones Conversacionales (Fase 2)
+  // 7. GestiÃ³n de Aclaraciones Conversacionales (Fase 2)
   // --------------------------------------------------
 
   function setPendingClarification(clarificationData, originalQuestion) {
@@ -268,7 +268,7 @@ if (btnExportGeoJSON) {
     removeClarificationContextBar();
 
     if (notify) {
-      showToast('Aclaración cancelada. Puedes formular una nueva consulta.');
+      showToast('AclaraciÃ³n cancelada. Puedes formular una nueva consulta.');
     }
   }
 
@@ -289,11 +289,11 @@ if (btnExportGeoJSON) {
 
     bar.innerHTML = `
       <div class="context-bar-content">
-        <span class="context-bar-icon">📏</span>
+        <span class="context-bar-icon">ðŸ“</span>
         <span class="context-bar-text">Esperando distancia para:${questionSnippet}</span>
       </div>
-      <button type="button" class="btn-cancel-clarification" id="btnCancelClarification" title="Cancelar aclaración y hacer otra consulta">
-        ✕ Cancelar
+      <button type="button" class="btn-cancel-clarification" id="btnCancelClarification" title="Cancelar aclaraciÃ³n y hacer otra consulta">
+        âœ• Cancelar
       </button>
     `;
 
@@ -301,7 +301,7 @@ if (btnExportGeoJSON) {
     if (cancelBtn) {
       cancelBtn.addEventListener('click', () => {
         clearPendingClarification(true);
-        appendSystemNotice('Aclaración cancelada por el usuario. Puedes formular una nueva consulta.');
+        appendSystemNotice('AclaraciÃ³n cancelada por el usuario. Puedes formular una nueva consulta.');
         if (queryInput) queryInput.focus();
       });
     }
@@ -319,7 +319,7 @@ if (btnExportGeoJSON) {
     message.className = 'message system-notice-message';
     message.innerHTML = `
       <div class="system-notice-content">
-        <span class="notice-icon">ℹ️</span>
+        <span class="notice-icon">â„¹ï¸</span>
         <span>${escapeHtml(text)}</span>
       </div>
     `;
@@ -331,25 +331,25 @@ if (btnExportGeoJSON) {
     const message = document.createElement('div');
     message.className = 'message assistant-message clarification-message';
 
-    const promptText = result.clarificationPrompt || '¿De cuántos metros deseas el buffer?';
+    const promptText = result.clarificationPrompt || 'Â¿De cuÃ¡ntos metros deseas el buffer?';
     const originalSnippet = pendingClarification && pendingClarification.originalQuestion
       ? `
         <div class="clarification-original-box">
           <span class="clarification-original-label">Consulta inicial:</span>
-          <p class="clarification-original-text">«${escapeHtml(pendingClarification.originalQuestion)}»</p>
+          <p class="clarification-original-text">Â«${escapeHtml(pendingClarification.originalQuestion)}Â»</p>
         </div>
       `
       : '';
 
     message.innerHTML = `
       <div class="message-avatar">
-        <span>🤖</span>
+        <span>ðŸ¤–</span>
       </div>
 
       <div class="message-content">
         <div class="message-header">
           <span class="author-name">Asistente SIG APInyc</span>
-          <span class="clarification-badge">🎯 Aclaración</span>
+          <span class="clarification-badge">ðŸŽ¯ AclaraciÃ³n</span>
           <span class="message-time">${getCurrentTime()}</span>
         </div>
 
@@ -380,7 +380,7 @@ if (btnExportGeoJSON) {
 
     chatMessages.appendChild(message);
 
-    // Sugerencias rápidas de distancia
+    // Sugerencias rÃ¡pidas de distancia
     const chips = message.querySelectorAll('.clarification-chip');
     chips.forEach(chip => {
       chip.addEventListener('click', () => {
@@ -396,12 +396,12 @@ if (btnExportGeoJSON) {
       });
     });
 
-    // Botón cancelar dentro de la tarjeta
+    // BotÃ³n cancelar dentro de la tarjeta
     const dismissBtn = message.querySelector('#btnClarificationDismiss');
     if (dismissBtn) {
       dismissBtn.addEventListener('click', () => {
         clearPendingClarification(true);
-        appendSystemNotice('Aclaración cancelada. Puedes formular una nueva consulta.');
+        appendSystemNotice('AclaraciÃ³n cancelada. Puedes formular una nueva consulta.');
         if (queryInput) queryInput.focus();
       });
     }
@@ -410,7 +410,7 @@ if (btnExportGeoJSON) {
   }
 
   // --------------------------------------------------
-  // 8. Envío de preguntas a FastAPI (Soporta Aclaraciones)
+  // 8. EnvÃ­o de preguntas a FastAPI (Soporta Aclaraciones)
   // --------------------------------------------------
 
   if (chatForm && queryInput && chatMessages) {
@@ -431,7 +431,7 @@ if (btnExportGeoJSON) {
 
       const loadingMessage = appendLoadingMessage();
 
-      // Construir payload: si hay aclaración pendiente, incluir clarificationId
+      // Construir payload: si hay aclaraciÃ³n pendiente, incluir clarificationId
       const requestPayload = { question: question };
       const activeClarificationId = pendingClarification ? pendingClarification.id : null;
       if (activeClarificationId) {
@@ -445,12 +445,14 @@ if (btnExportGeoJSON) {
         }
         const response = await fetch(`${API_BASE_URL}/api/query`, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
+          credentials: 'omit',
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(requestPayload)
         });
 
+        if (response.status === 429) {
+          queryInput.value = question;
+        }
         const result = await response.json();
 
         loadingMessage.remove();
@@ -464,7 +466,7 @@ if (btnExportGeoJSON) {
           );
         }
 
-        // CASO 1: El backend solicita una aclaración o repregunta por intento fallido
+        // CASO 1: El backend solicita una aclaraciÃ³n o repregunta por intento fallido
         if (result.needsClarification) {
           setPendingClarification(result, activeClarificationId ? null : question);
           appendClarificationMessage(result);
@@ -475,7 +477,7 @@ if (btnExportGeoJSON) {
         if (!result.success) {
           const errText = result.error || 'La consulta no pudo ejecutarse.';
 
-          // Si el error indica que se agotaron los intentos o expiró la sesión,
+          // Si el error indica que se agotaron los intentos o expirÃ³ la sesiÃ³n,
           // limpiar el estado para permitir consultas nuevas
           if (activeClarificationId) {
             if (
@@ -490,15 +492,15 @@ if (btnExportGeoJSON) {
           throw new Error(errText);
         }
 
-        // CASO 3: Éxito total de la consulta
-        // Si venía de una aclaración, se limpia el estado en memoria
+        // CASO 3: Ã‰xito total de la consulta
+        // Si venÃ­a de una aclaraciÃ³n, se limpia el estado en memoria
         if (activeClarificationId) {
           clearPendingClarification(false);
         }
 
         appendAssistantResponse(result);
 
-        // Si la respuesta contiene información espacial,
+        // Si la respuesta contiene informaciÃ³n espacial,
         // se dibuja el GeoJSON real en Leaflet.
         if (
           result.isSpatial &&
@@ -515,7 +517,7 @@ if (btnExportGeoJSON) {
           if (featureCount > 0) {
             showToast(`${featureCount} elementos espaciales cargados`);
           } else {
-            showToast('La consulta no devolvió geometrías');
+            showToast('La consulta no devolviÃ³ geometrÃ­as');
           }
         }
 
@@ -547,12 +549,12 @@ if (btnExportGeoJSON) {
 
     message.innerHTML = `
       <div class="message-avatar">
-        <span>👤</span>
+        <span>ðŸ‘¤</span>
       </div>
 
       <div class="message-content">
         <div class="message-header">
-          <span class="author-name">Tú</span>
+          <span class="author-name">TÃº</span>
           <span class="message-time">${getCurrentTime()}</span>
         </div>
 
@@ -577,7 +579,7 @@ if (btnExportGeoJSON) {
 
     message.innerHTML = `
       <div class="message-avatar">
-        <span>🤖</span>
+        <span>ðŸ¤–</span>
       </div>
 
       <div class="message-content">
@@ -599,7 +601,7 @@ if (btnExportGeoJSON) {
   }
 
   // --------------------------------------------------
-  // 11. Presentación de resultados
+  // 11. PresentaciÃ³n de resultados
   // --------------------------------------------------
 
   function appendAssistantResponse(result) {
@@ -625,14 +627,14 @@ if (btnExportGeoJSON) {
       ? `
         <div class="spatial-status-box">
           <span class="geo-badge">Consulta espacial</span>
-          <span>Resultado geográfico procesado por PostGIS</span>
+          <span>Resultado geogrÃ¡fico procesado por PostGIS</span>
         </div>
       `
       : '';
 
     message.innerHTML = `
       <div class="message-avatar">
-        <span>🤖</span>
+        <span>ðŸ¤–</span>
       </div>
 
       <div class="message-content">
@@ -673,7 +675,7 @@ if (btnExportGeoJSON) {
           ${spatialHTML}
 
           ${result.truncated
-            ? '<p>Se alcanzó el límite de registros mostrados.</p>'
+            ? '<p>Se alcanzÃ³ el lÃ­mite de registros mostrados.</p>'
             : ''}
 
         </div>
@@ -702,14 +704,14 @@ if (btnExportGeoJSON) {
   }
 
   // --------------------------------------------------
-  // 12. Construcción de tabla HTML
+  // 12. ConstrucciÃ³n de tabla HTML
   // --------------------------------------------------
 
   function renderResultsTable(data, columns) {
     if (!data.length) {
       return `
         <div class="table-responsive">
-          <p>La consulta no devolvió registros.</p>
+          <p>La consulta no devolviÃ³ registros.</p>
         </div>
       `;
     }
@@ -754,7 +756,7 @@ if (btnExportGeoJSON) {
 
   function formatCellValue(value) {
     if (value === null || value === undefined) {
-      return '—';
+      return 'â€”';
     }
 
     if (typeof value === 'object') {
@@ -779,7 +781,7 @@ if (btnExportGeoJSON) {
 
     message.innerHTML = `
       <div class="message-avatar">
-        <span>🤖</span>
+        <span>ðŸ¤–</span>
       </div>
 
       <div class="message-content">
@@ -824,7 +826,7 @@ if (btnExportGeoJSON) {
     textarea.remove();
 
     if (!copied) {
-      throw new Error('El navegador no permitió copiar el texto.');
+      throw new Error('El navegador no permitiÃ³ copiar el texto.');
     }
   }
 

@@ -24,4 +24,4 @@ echo "[INFO] Documentación Swagger: http://localhost:3000/docs"
 echo "[INFO] Endpoint de salud:     http://localhost:3000/health"
 echo "=================================================="
 
-./venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 3000 --reload
+./venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 3000 --reload --no-proxy-headers

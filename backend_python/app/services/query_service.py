@@ -15,12 +15,17 @@ DRAWING_4326_SQL = "ST_SetSRID(ST_GeomFromGeoJSON(%s::text), 4326)"
 DRAWING_26918_SQL = f"ST_Transform({DRAWING_4326_SQL}, 26918)"
 
 
-class InvalidDrawingGeometry(ValueError):
+class QueryRejected(ValueError):
+    """Rechazo funcional con un mensaje apto para el cliente."""
+
+
+class InvalidDrawingGeometry(QueryRejected):
     """PostGIS rechazó la geometría recibida."""
 
 
 def execute_readonly_query(
-    sql: str, params: tuple[Any, ...] | None = None, *, drawing_geojson: str | None = None
+    sql: str, params: tuple[Any, ...] | None = None, *,
+    drawing_geojson: str | None = None, public_query: bool = False,
 ) -> dict[str, Any]:
     """
     Ejecuta una consulta previamente validada dentro de una
@@ -33,7 +38,14 @@ def execute_readonly_query(
     is_valid, reason = validate_readonly_sql(sql)
 
     if not is_valid:
-        raise ValueError(f"Consulta rechazada: {reason}")
+        raise QueryRejected(f"Consulta rechazada: {reason}")
+    if public_query:
+        from app.services.public_sql import validate_public_select
+
+        if not validate_public_select(sql):
+            raise QueryRejected("La consulta excede las operaciones permitidas en el visor público.")
+        clean = sql.strip().rstrip(";").rstrip()
+        sql = f"SELECT * FROM ({clean}) AS public_result LIMIT {MAX_ROWS + 1}"
 
     # 2. Obtener el tiempo máximo de ejecución.
     timeout_ms = getattr(
@@ -58,6 +70,8 @@ def execute_readonly_query(
                     "SELECT set_config('statement_timeout', %s, true)",
                     (str(timeout_ms),),
                 )
+                if public_query:
+                    cur.execute("SET LOCAL search_path TO pg_catalog, public, pg_temp")
 
                 if drawing_geojson is not None:
                     try:
@@ -82,11 +96,11 @@ def execute_readonly_query(
 
                 except PsycopgError as exc:
                     logger.warning(
-                        "PostgreSQL rechazó la consulta durante EXPLAIN: %s",
-                        exc,
+                        "PostgreSQL rechazó la consulta durante EXPLAIN (%s).",
+                        type(exc).__name__,
                     )
 
-                    raise ValueError(
+                    raise QueryRejected(
                         "PostgreSQL no pudo validar la consulta. "
                         "Revisa la sintaxis, las tablas, las columnas "
                         "o las funciones utilizadas."
@@ -96,7 +110,7 @@ def execute_readonly_query(
                 cur.execute(sql, params)
 
                 if cur.description is None:
-                    raise ValueError(
+                    raise QueryRejected(
                         "La consulta no devolvió un conjunto de resultados."
                     )
 

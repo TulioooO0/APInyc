@@ -1,0 +1,36 @@
+services:
+  - type: web
+    name: apinyc
+    runtime: python
+    plan: free
+    autoDeployTrigger: "off"
+    buildCommand: python -m pip install -r backend_python/requirements.txt
+    startCommand: python -m uvicorn --app-dir backend_python app.main:app --host 0.0.0.0 --port "$PORT" --workers 1 --no-proxy-headers
+    healthCheckPath: /health/live
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.16"
+      - key: NODE_ENV
+        value: production
+      - key: APINYC_LOAD_DOTENV
+        value: "0"
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        value: "5432"
+      - key: DB_NAME
+        value: nyc
+      - key: DB_USER
+        value: apinyc_readonly
+      - key: DB_PASSWORD
+        sync: false
+      - key: DB_SSLMODE
+        value: verify-full
+      - key: PGSSLROOTCERT
+        value: /etc/ssl/certs/ca-certificates.crt
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        sync: false
+      - key: API_QUERY_KEY
+        sync: false

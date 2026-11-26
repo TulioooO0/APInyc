@@ -84,7 +84,8 @@ def test_fastapi_endpoints():
         # 3.1 Ruta raíz
         r_root = client.get("/")
         assert r_root.status_code == 200
-        print("  [OK] GET / -> HTTP 200:", r_root.json()["message"])
+        assert r_root.headers["content-type"].startswith("text/html")
+        print("  [OK] GET / -> HTTP 200 (visor HTML).")
 
         # 3.2 Endpoint /health
         r_health = client.get("/health")

@@ -12,7 +12,7 @@ from app.services.distance_parser import (
     SUBWAY_TRANSIT_PATTERN,
     parse_clarification_response,
 )
-from app.services.query_service import DRAWING_26918_SQL, MAX_ROWS
+from app.services.query_service import DRAWING_26918_SQL, MAX_ROWS, QueryRejected
 
 
 Layer = Literal["stations", "streets", "neighborhoods", "census_blocks", "homicides"]
@@ -52,15 +52,15 @@ def prepare_drawing_query(question: str, intent: DrawingIntent, geojson: str) ->
         matches = list(EXPLICIT_DISTANCE.finditer(question))
         error = "Indica una sola distancia explícita entre 1 m y 50 km."
         if len(matches) != 1 or DISTANCE_ALTERNATIVE.search(question[:matches[0].start()]):
-            raise ValueError(error)
+            raise QueryRejected(error)
         distance = parse_clarification_response(matches[0].group())
         if distance.status != DistanceStatus.VALID or distance.distance_m != intent.distance_m:
-            raise ValueError(error)
+            raise QueryRejected(error)
         predicate = "ST_DWithin(t.geom, drawing.geom, %s::double precision)"
         params += (distance.distance_m,)
     else:
         if intent.distance_m is not None:
-            raise ValueError("La operación de intersección no admite una distancia.")
+            raise QueryRejected("La operación de intersección no admite una distancia.")
         predicate = "ST_Intersects(t.geom, drawing.geom)"
 
     source = (

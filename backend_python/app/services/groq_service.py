@@ -2,11 +2,12 @@ import logging
 import re
 from functools import lru_cache
 
-from groq import Groq
+from groq import APITimeoutError, Groq, RateLimitError
 
 from app.config import settings
 from app.database import inspect_real_schema, get_db_connection
 from app.services.drawing_query import DrawingIntent
+from app.services.query_service import QueryRejected
 from app.services.sql_validator import validate_readonly_sql, clean_raw_sql
 
 logger = logging.getLogger("app.services.groq")
@@ -145,7 +146,7 @@ def interpret_drawing_question(question: str) -> DrawingIntent:
     if not settings.GROQ_API_KEY:
         raise RuntimeError("Groq no está configurado.")
 
-    client = Groq(api_key=settings.GROQ_API_KEY)
+    client = Groq(api_key=settings.GROQ_API_KEY, timeout=settings.GROQ_TIMEOUT_SECONDS, max_retries=0)
     response = client.chat.completions.create(
         model=settings.GROQ_MODEL,
         messages=[
@@ -174,7 +175,7 @@ def interpret_drawing_question(question: str) -> DrawingIntent:
     try:
         return DrawingIntent.model_validate_json(content or "{}")
     except ValueError:
-        raise ValueError(
+        raise QueryRejected(
             "Con dibujos, pide listar o contar una capa que intersecte el dibujo "
             "o esté a una distancia explícita en metros o kilómetros."
         ) from None
@@ -187,10 +188,10 @@ def generate_sql(question: str) -> str:
     Devuelve SQL validado preliminarmente. No ejecuta la consulta.
     """
     if not isinstance(question, str) or not question.strip():
-        raise ValueError("Debes proporcionar una pregunta.")
+        raise QueryRejected("Debes proporcionar una pregunta.")
 
     if len(question) > 1000:
-        raise ValueError("La pregunta supera los 1000 caracteres.")
+        raise QueryRejected("La pregunta supera los 1000 caracteres.")
 
     if not settings.GROQ_API_KEY:
         raise RuntimeError(
@@ -200,7 +201,7 @@ def generate_sql(question: str) -> str:
     try:
         schema_context = _build_schema_context()
 
-        client = Groq(api_key=settings.GROQ_API_KEY)
+        client = Groq(api_key=settings.GROQ_API_KEY, timeout=settings.GROQ_TIMEOUT_SECONDS, max_retries=0)
 
         response = client.chat.completions.create(
             model=settings.GROQ_MODEL,
@@ -302,13 +303,13 @@ def generate_sql(question: str) -> str:
 
         if not is_valid:
             logger.warning("Groq generó SQL rechazado por el validador.")
-            raise ValueError(
+            raise QueryRejected(
                 f"La consulta generada no superó la validación: {reason}"
             )
 
         return sql
 
-    except (ValueError, RuntimeError):
+    except (QueryRejected, RuntimeError, RateLimitError, APITimeoutError):
         raise
     except Exception as exc:
         # No registrar la clave API ni el contenido de credenciales.

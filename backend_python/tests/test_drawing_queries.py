@@ -4,9 +4,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from fastapi.testclient import TestClient
-
-from app.main import app
 from app.schemas import MAX_DRAWING_VERTICES
 from app.services.drawing_query import DrawingIntent, prepare_drawing_query
 from app.services.query_service import MAX_ROWS
@@ -49,7 +46,7 @@ def mock_cursor(valid, columns=(), rows=()):
          "ST_Intersects", ()),
     ],
 )
-def test_drawing_query_contract(drawing, question, intent, predicate, params_tail):
+def test_drawing_query_contract(drawing, question, intent, predicate, params_tail, query_client):
     spatial = intent["mode"] == "list"
     cur, connection = mock_cursor(
         True,
@@ -62,8 +59,10 @@ def test_drawing_query_contract(drawing, question, intent, predicate, params_tai
          patch("app.main.generate_sql") as legacy_sql:
         completion = groq.return_value.chat.completions.create
         completion.return_value = groq_response(intent)
-        response = TestClient(app).post("/api/query", json={"geometry": drawing, "question": question})
+        response = query_client.post("/api/query", json={"geometry": drawing, "question": question})
 
+    assert groq.call_args.kwargs["max_retries"] == 0
+    assert groq.call_args.kwargs["timeout"] > 0
     assert response.status_code == 200
     data = response.json()
     assert data["success"] is True
@@ -111,10 +110,10 @@ def test_drawing_query_contract(drawing, question, intent, predicate, params_tai
     {"type": "Polygon", "coordinates": []},
     {"type": "Polygon", "coordinates": [[[-73.99, 40.73], [-73.98, 40.74], [-73.97, 40.73], [-73.96, 40.73]]]},
 ])
-def test_invalid_drawing_rejected_before_groq_or_db(drawing):
+def test_invalid_drawing_rejected_before_groq_or_db(drawing, query_client):
     with patch("app.services.groq_service.Groq") as groq, \
          patch("app.services.query_service.get_db_connection") as db:
-        response = TestClient(app).post(
+        response = query_client.post(
             "/api/query",
             content=json.dumps({"geometry": drawing, "question": "Muestra calles que intersectan"}),
             headers={"Content-Type": "application/json"},
@@ -126,9 +125,9 @@ def test_invalid_drawing_rejected_before_groq_or_db(drawing):
     db.assert_not_called()
 
 
-def test_drawing_and_clarification_are_mutually_exclusive():
+def test_drawing_and_clarification_are_mutually_exclusive(query_client):
     with patch("app.main.interpret_drawing_question") as interpret:
-        response = TestClient(app).post(
+        response = query_client.post(
             "/api/query", json={"geometry": POINT, "clarificationId": "pending", "question": "50"}
         )
     assert response.status_code == 422
@@ -142,14 +141,14 @@ def test_drawing_and_clarification_are_mutually_exclusive():
     {"distance_m": 60000},
     {"sql": "SELECT 1"},
 ])
-def test_disallowed_groq_intent_is_not_executed(override):
+def test_disallowed_groq_intent_is_not_executed(override, query_client):
     intent = {"layer": "stations", "operation": "within_distance", "mode": "list", "distance_m": 100}
     intent.update(override)
     with patch("app.services.groq_service.Groq") as groq, \
          patch("app.services.groq_service.settings.GROQ_API_KEY", "test-only"), \
          patch("app.services.query_service.get_db_connection") as db:
         groq.return_value.chat.completions.create.return_value = groq_response(intent)
-        response = TestClient(app).post(
+        response = query_client.post(
             "/api/query", json={"geometry": POINT, "question": "Muestra estaciones a 100 m del punto"}
         )
     assert response.json()["success"] is False
@@ -179,12 +178,12 @@ def test_supported_metric_distances(distance):
     assert params == (json.dumps(LINE), meters)
 
 
-def test_postgis_invalid_geometry_stops_before_explain():
+def test_postgis_invalid_geometry_stops_before_explain(query_client):
     cur, connection = mock_cursor(False)
     intent = DrawingIntent(layer="stations", operation="intersects", mode="list")
     with patch("app.main.interpret_drawing_question", return_value=intent), \
          patch("app.services.query_service.get_db_connection", return_value=connection):
-        response = TestClient(app).post(
+        response = query_client.post(
             "/api/query", json={"geometry": POLYGON, "question": "Estaciones que intersectan el dibujo"}
         )
     assert response.status_code == 422

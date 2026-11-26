@@ -13,7 +13,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 import pytest
-from starlette.testclient import TestClient
 
 from app.services.distance_parser import (
     is_buffer_intent,
@@ -27,7 +26,7 @@ from app.services.clarification_store import (
     ClarificationStore,
     clarification_store
 )
-from app.main import app
+from app.services.query_service import QueryRejected
 
 
 # ===========================================================================
@@ -353,13 +352,13 @@ def test_clarification_store_ttl_expiration():
 # BLOQUE 3: PRUEBAS DEL ENDPOINT /api/query CON MOCKS PUROS (INCLUYE H-4, H-6, H-7)
 # ===========================================================================
 
-def test_api_query_incomplete_buffer_triggers_clarification():
+def test_api_query_incomplete_buffer_triggers_clarification(query_client):
     """
     Turno 1: Pregunta de buffer sin distancia.
     Verifica que devuelve needsClarification=True y un clarificationId sin llamar a Groq ni BD.
     """
     clarification_store.clear_all()
-    client = TestClient(app)
+    client = query_client
 
     with patch("app.main.generate_sql") as mock_groq, \
          patch("app.main.execute_readonly_query") as mock_db:
@@ -385,13 +384,13 @@ def test_api_query_incomplete_buffer_triggers_clarification():
         mock_db.assert_not_called()
 
 
-def test_api_query_h1_subway_line_triggers_clarification():
+def test_api_query_h1_subway_line_triggers_clarification(query_client):
     """
     H-1 en API: 'buffer en la línea 1 del metro' NO debe asumir 1 metro como distancia,
     debe pedir aclaración.
     """
     clarification_store.clear_all()
-    client = TestClient(app)
+    client = query_client
 
     with patch("app.main.generate_sql") as mock_groq, \
          patch("app.main.execute_readonly_query") as mock_db:
@@ -411,13 +410,13 @@ def test_api_query_h1_subway_line_triggers_clarification():
         mock_db.assert_not_called()
 
 
-def test_api_query_h2_proximity_filter_triggers_clarification():
+def test_api_query_h2_proximity_filter_triggers_clarification(query_client):
     """
     H-2 en API: 'buffer alrededor de las estaciones a menos de 200 metros de Central Park'
     debe reconocer que 200m es un filtro de selección y solicitar la distancia del buffer.
     """
     clarification_store.clear_all()
-    client = TestClient(app)
+    client = query_client
 
     with patch("app.main.generate_sql") as mock_groq, \
          patch("app.main.execute_readonly_query") as mock_db:
@@ -437,12 +436,12 @@ def test_api_query_h2_proximity_filter_triggers_clarification():
         mock_db.assert_not_called()
 
 
-def test_api_query_initial_buffer_out_of_range_error():
+def test_api_query_initial_buffer_out_of_range_error(query_client):
     """
     Pregunta inicial de buffer con distancia explícita fuera de rango.
     Debe retornar error de validación inmediato sin solicitar aclaración ni llamar a Groq/BD.
     """
-    client = TestClient(app)
+    client = query_client
 
     with patch("app.main.generate_sql") as mock_groq, \
          patch("app.main.execute_readonly_query") as mock_db:
@@ -463,7 +462,7 @@ def test_api_query_initial_buffer_out_of_range_error():
         mock_db.assert_not_called()
 
 
-def test_api_query_clarification_retry_and_exhaustion_flow():
+def test_api_query_clarification_retry_and_exhaustion_flow(query_client):
     """
     Flujo de intentos inválidos en Turno 2:
     - Intento 1 inválido ("mucho") -> repregunta con intento 1/3 y conserva clarificationId.
@@ -471,7 +470,7 @@ def test_api_query_clarification_retry_and_exhaustion_flow():
     - Intento 3 inválido ("no sé") -> límite superado y sesión eliminada.
     """
     clarification_store.clear_all()
-    client = TestClient(app)
+    client = query_client
 
     # 1. Crear sesión de aclaración
     cid = clarification_store.save("Genera un buffer alrededor de Wall Street")
@@ -506,19 +505,19 @@ def test_api_query_clarification_retry_and_exhaustion_flow():
     assert clarification_store.get(cid) is None
 
 
-def test_api_query_h4_preserves_session_on_execution_failure():
+def test_api_query_h4_preserves_session_on_execution_failure(query_client):
     """
     H-4: Si Groq o PostgreSQL fallan al resolver la aclaración, el bloque try...finally
     garantiza que la sesión se libere (is_processing=False) y NO se elimine del store,
     permitiendo al usuario reintentar.
     """
     clarification_store.clear_all()
-    client = TestClient(app)
+    client = query_client
 
     cid = clarification_store.save("Área de influencia en Brooklyn Bridge")
 
     # Simular fallo en generate_sql (Groq no disponible)
-    with patch("app.main.generate_sql", side_effect=ValueError("Fallo simulado en validador")):
+    with patch("app.main.generate_sql", side_effect=QueryRejected("Fallo simulado en validador")):
         resp = client.post("/api/query", json={"question": "500 metros", "clarificationId": cid})
         assert resp.status_code == 200
         data = resp.json()
@@ -532,7 +531,7 @@ def test_api_query_h4_preserves_session_on_execution_failure():
         assert state.is_processing is False  # Cerrojo liberado gracias a try...finally
 
 
-def test_api_query_h6_and_h7_successful_resolution():
+def test_api_query_h6_and_h7_successful_resolution(query_client):
     """
     H-6 y H-7:
     - H-6: Verifica que response.question en Turno 2 devuelva la consulta enriquecida completa.
@@ -540,7 +539,7 @@ def test_api_query_h6_and_h7_successful_resolution():
       y coordenadas WGS84 representativas de NYC.
     """
     clarification_store.clear_all()
-    client = TestClient(app)
+    client = query_client
 
     cid = clarification_store.save("Genera un área de influencia alrededor del barrio SoHo")
 
@@ -594,8 +593,8 @@ def test_api_query_h6_and_h7_successful_resolution():
 
 
 @pytest.mark.parametrize("distance", ["5", "50"])
-def test_api_query_accepts_short_numeric_clarification(distance):
-    client = TestClient(app)
+def test_api_query_accepts_short_numeric_clarification(distance, query_client):
+    client = query_client
     question = "Genera un buffer alrededor de SoHo"
     mock_sql = "SELECT 1 AS total"
     mock_db_result = {
@@ -624,10 +623,10 @@ def test_api_query_accepts_short_numeric_clarification(distance):
         assert clarification_store.get(cid) is None
 
 
-def test_api_query_concurrent_request_rejected():
+def test_api_query_concurrent_request_rejected(query_client):
     """Verifica que una segunda petición simultánea con el mismo clarificationId sea rechazada."""
     clarification_store.clear_all()
-    client = TestClient(app)
+    client = query_client
 
     cid = clarification_store.save("Consulta simultánea")
 
@@ -643,12 +642,12 @@ def test_api_query_concurrent_request_rejected():
 
 
 @pytest.mark.parametrize("truncated", [False, True])
-def test_api_query_normal_query_regression(truncated):
+def test_api_query_normal_query_regression(truncated, query_client):
     """
     Verifica que consultas normales que no involucran buffers continúen
     ejecutándose directamente sin solicitar aclaraciones.
     """
-    client = TestClient(app)
+    client = query_client
 
     mock_sql = "SELECT COUNT(*) AS total FROM nyc_subway_stations WHERE borough = 'Manhattan'"
     mock_db_result = {
@@ -679,12 +678,12 @@ def test_api_query_normal_query_regression(truncated):
         mock_db.assert_called_once_with(mock_sql)
 
 
-def test_api_query_buffer_with_explicit_valid_distance_regression():
+def test_api_query_buffer_with_explicit_valid_distance_regression(query_client):
     """
     Verifica que un buffer que ya incluye una distancia explícita válida
     continúe directamente a ejecución sin solicitar aclaración.
     """
-    client = TestClient(app)
+    client = query_client
 
     mock_sql = "SELECT ST_AsGeoJSON(ST_Transform(ST_Buffer(geom, 300), 4326))::json AS geom FROM nyc_neighborhoods WHERE name = 'SoHo'"
     mock_db_result = {

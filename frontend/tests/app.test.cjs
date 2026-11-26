@@ -58,7 +58,10 @@ test('envía el dibujo seleccionado y añade la respuesta espacial como capa nue
       createElement: () => ({ remove() {}, querySelector: () => null }),
       querySelector: () => null
     },
-    fetch: async (_, options) => {
+    fetch: async (url, options) => {
+      assert.equal(url, '/api/query');
+      assert.equal(options.credentials, 'omit');
+      assert.deepEqual(Object.keys(options.headers), ['Content-Type']);
       requests.push(JSON.parse(options.body));
       return {
         ok: true,
@@ -123,4 +126,10 @@ test('el botón descarga la modalidad elegida y no descarga colecciones vacías'
   handlers.get('click')();
   assert.equal(download, undefined);
   assert.deepEqual(modesUsed, ['both', 'results']);
+});
+
+test('el visor no incluye formulario de ingreso ni credenciales de API', () => {
+  const html = readFileSync(join(__dirname, '../index.html'), 'utf8');
+  assert.doesNotMatch(html, /browserLoginForm|BROWSER_ACCESS_CODE/);
+  assert.doesNotMatch(appSource, /sessionStorage|\/api\/auth\/|X-API-Key|GROQ_API_KEY|DB_PASSWORD/);
 });

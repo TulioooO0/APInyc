@@ -25,6 +25,7 @@ import time
 import json
 from starlette.testclient import TestClient
 
+from app.config import settings
 from app.services.geojson_service import (
     is_geojson_geometry,
     detect_geometry_column,
@@ -208,7 +209,9 @@ def test_api_endpoint_integration():
     print(" BLOQUE 3: PRUEBAS DE INTEGRACIÓN POST /api/query")
     print("=======================================================")
 
-    with TestClient(app) as client:
+    if not settings.API_QUERY_KEY:
+        raise RuntimeError("Configura API_QUERY_KEY para ejecutar la integración de /api/query.")
+    with TestClient(app, headers={"X-API-Key": settings.API_QUERY_KEY.get_secret_value()}) as client:
         # 14. Respuesta HTTP 200 de /api/query (Consulta tabular)
         resp_tab = client.post("/api/query", json={"question": "¿Cuántas estaciones de metro hay en Manhattan?"})
         assert resp_tab.status_code == 200

@@ -1,5 +1,8 @@
 import time
 import logging
+from pathlib import Path
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request
@@ -7,6 +10,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from groq import APITimeoutError, RateLimitError
 from app.config import settings
 from app.database import (
     open_pool,
@@ -28,7 +32,8 @@ from app.schemas import (
 )
 from app.services.drawing_query import prepare_drawing_query
 from app.services.groq_service import generate_sql, interpret_drawing_question
-from app.services.query_service import InvalidDrawingGeometry, execute_readonly_query
+from app.services.query_protection import QueryGate, QueryProtectionMiddleware, is_query_request
+from app.services.query_service import InvalidDrawingGeometry, QueryRejected, execute_readonly_query
 from app.services.geojson_service import rows_to_geojson
 from app.services.distance_parser import (
     is_buffer_intent,
@@ -59,7 +64,7 @@ async def lifespan(app: FastAPI):
         open_pool(min_size=1, max_size=10)
         logger.info("Pool persistente de conexiones PostgreSQL inicializado con éxito.")
     except Exception as e:
-        logger.error(f"Error al inicializar pool de conexiones durante startup: {e}")
+        logger.error("Error al inicializar el pool (%s).", type(e).__name__)
 
     yield
 
@@ -80,24 +85,30 @@ app = FastAPI(
     redoc_url="/redoc",
     lifespan=lifespan
 )
+app.state.query_gate = QueryGate()
+app.add_middleware(QueryProtectionMiddleware)
 
-# Configuración de CORS
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# El sitio público usa un único origen; conservar clientes de desarrollo sin cookies CORS.
+if not settings.is_production:
+    app.add_middleware(
+        CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
+    )
+
+
+# Servir el frontend sin interferir con las rutas de la API.
+FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
+app.mount("/css", StaticFiles(directory=FRONTEND_DIR / "css"), name="css")
+app.mount("/js", StaticFiles(directory=FRONTEND_DIR / "js"), name="js")
 
 
 @app.exception_handler(RequestValidationError)
-async def drawing_validation_error(request: Request, exc: RequestValidationError):
-    if request.url.path == "/api/query" and any(
-        error["loc"][:2] == ("body", "geometry") for error in exc.errors()
-    ):
-        # No devolver coordenadas inválidas en el error (pueden incluir NaN o infinito).
-        detail = [{key: error[key] for key in ("loc", "msg", "type")} for error in exc.errors()]
+async def query_validation_error(request: Request, exc: RequestValidationError):
+    if is_query_request(request.scope):
+        # No devolver el cuerpo de la petición, nombres de propiedades arbitrarios ni contexto interno.
+        detail = [
+            {"loc": error["loc"][:2], "msg": error["msg"], "type": error["type"]}
+            for error in exc.errors()[:10]
+        ]
         return JSONResponse(status_code=422, content={"detail": detail})
     return await request_validation_exception_handler(request, exc)
 
@@ -109,18 +120,15 @@ def get_uptime_formatted() -> str:
     return f"{hours}h {minutes}m {seconds}s"
 
 
-@app.get("/", tags=["General"])
+@app.get("/", include_in_schema=False)
 def root():
-    """Ruta raíz de bienvenida e información del servicio."""
-    return {
-        "message": "Bienvenido a la API de Consultas PostGIS en Lenguaje Natural (Backend Python)",
-        "framework": "FastAPI",
-        "version": "1.0.0",
-        "docs": "/docs",
-        "health": "/health",
-        "tables": "/api/tables",
-        "phase": "Fase 2: Modelos Pydantic, Pool psycopg3 y catálogo de capas espaciales"
-    }
+    """Mostrar el visor geoespacial de APInyc."""
+    return FileResponse(FRONTEND_DIR / "index.html")
+
+
+@app.get("/health/live", include_in_schema=False)
+def liveness():
+    return {"status": "OK"}
 
 
 @app.get(
@@ -150,12 +158,9 @@ def health_check():
         uptime=get_uptime_formatted(),
         database=DatabaseHealth(
             status="Connected" if is_healthy else "Disconnected",
-            host=db_result.get("host"),
-            port=db_result.get("port"),
-            database=db_result.get("database"),
             driver=db_result.get("driver", "psycopg3"),
             poolAvailable=db_result.get("poolAvailable", False),
-            error=db_result.get("error")
+            error=None if is_healthy else "Base de datos no disponible."
         ),
         ai_service=AIServiceHealth(
             provider="Groq",
@@ -185,8 +190,8 @@ def get_tables():
             tables=[TableInfo(**t) for t in tables_data]
         )
     except Exception as e:
-        logger.error(f"Error al obtener catálogo de tablas: {e}")
-        raise HTTPException(status_code=500, detail=f"Error al consultar metadatos espaciales: {e}")
+        logger.error("Error al obtener el catálogo de tablas (%s).", type(e).__name__)
+        raise HTTPException(status_code=503, detail="El catálogo espacial no está disponible.") from None
 
 def _execute_query_pipeline(
     sql_question: str,
@@ -194,6 +199,7 @@ def _execute_query_pipeline(
     start_time: float,
     *,
     geometry: DrawingGeometry | None = None,
+    public_query: bool = False,
 ) -> tuple[bool, QueryResponse]:
     """
     Pipeline canónico único de ejecución segura para todas las consultas:
@@ -203,11 +209,13 @@ def _execute_query_pipeline(
     3. Transforma los resultados a GeoJSON FeatureCollection conforme a RFC 7946.
     Retorna una tupla: (exito: bool, response: QueryResponse).
     """
-    generated_sql = None
     try:
         if geometry is None:
             generated_sql = generate_sql(sql_question)
-            result = execute_readonly_query(generated_sql)
+            if public_query:
+                result = execute_readonly_query(generated_sql, public_query=True)
+            else:
+                result = execute_readonly_query(generated_sql)
         else:
             intent = interpret_drawing_question(sql_question)
             geojson = geometry.model_dump_json()
@@ -238,14 +246,22 @@ def _execute_query_pipeline(
         )
 
     except InvalidDrawingGeometry as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=str(exc)) from None
 
-    except ValueError as exc:
-        logger.warning("Consulta rechazada: %s", str(exc))
+    except RateLimitError:
+        raise HTTPException(
+            status_code=429,
+            detail="El servicio de consultas alcanzó temporalmente su cuota.",
+            headers={"Retry-After": "60"},
+        ) from None
+
+    except APITimeoutError:
+        raise HTTPException(status_code=504, detail="Se agotó el tiempo para interpretar la consulta.") from None
+
+    except QueryRejected as exc:
         return False, QueryResponse(
             success=False,
             question=user_display_question,
-            sql=generated_sql,
             modelUsed=settings.GROQ_MODEL,
             error=str(exc),
             executionTime=f"{(time.perf_counter() - start_time) * 1000:.2f} ms",
@@ -260,12 +276,8 @@ def _execute_query_pipeline(
         return False, QueryResponse(
             success=False,
             question=user_display_question,
-            sql=generated_sql,
             modelUsed=settings.GROQ_MODEL,
-            error=(
-                "No fue posible procesar la consulta. "
-                "Revisa los registros del backend para conocer la causa."
-            ),
+            error="No fue posible procesar la consulta.",
             executionTime=f"{(time.perf_counter() - start_time) * 1000:.2f} ms",
             needsClarification=False
         )
@@ -275,15 +287,21 @@ def _execute_query_pipeline(
     "/api/query",
     response_model=QueryResponse,
     tags=["Consultas con IA"],
-    summary="Consultar la base NYC en lenguaje natural"
+    summary="Consultar la base NYC en lenguaje natural",
+    openapi_extra={"parameters": [{
+        "name": "X-API-Key", "in": "header", "required": False,
+        "description": "Requerida para clientes de API; el visor público usa una política SQL más restrictiva.",
+        "schema": {"type": "string", "format": "password"}
+    }]}
 )
-def natural_language_query(request: QueryRequest):
+def natural_language_query(request: QueryRequest, http_request: Request):
     """
     Traduce una pregunta a SQL mediante Groq y ejecuta la consulta
     con las validaciones y restricciones configuradas.
     Soporta aclaraciones conversacionales para operaciones ST_Buffer sin distancia.
     """
     start = time.perf_counter()
+    public_query = getattr(http_request.state, "public_query", False)
 
     if request.geometry is not None:
         _, response = _execute_query_pipeline(
@@ -351,7 +369,9 @@ def natural_language_query(request: QueryRequest):
 
             # Reutilizar exactamente el pipeline seguro canónico
             # H-6: Pasar effective_question como user_display_question para conservar el contexto completo
-            success, response = _execute_query_pipeline(effective_question, effective_question, start)
+            success, response = _execute_query_pipeline(
+                effective_question, effective_question, start, public_query=public_query
+            )
 
             if success:
                 # Eliminar la aclaración únicamente tras éxito confirmado de ejecución
@@ -401,10 +421,10 @@ def natural_language_query(request: QueryRequest):
     # -------------------------------------------------------------
     # RUTA 3: CONSULTA NORMAL O BUFFER COMPLETO VÁLIDO
     # -------------------------------------------------------------
-    _, response = _execute_query_pipeline(request.question, request.question, start)
+    _, response = _execute_query_pipeline(request.question, request.question, start, public_query=public_query)
     return response
 
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("app.main:app", host="0.0.0.0", port=settings.PORT, reload=True)
+    uvicorn.run("app.main:app", host="0.0.0.0", port=settings.PORT, reload=True, proxy_headers=False)

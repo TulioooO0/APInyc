@@ -45,6 +45,7 @@ htmlcov/
 *_BACKUP*/
 *BACKUP*/
 *.bak
+*.bak-*
 
 # Bases de datos y archivos locales
 *.dump

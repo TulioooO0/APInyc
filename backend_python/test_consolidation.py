@@ -13,6 +13,7 @@ import sys
 import time
 from starlette.testclient import TestClient
 
+from app.config import settings
 from app.services.sql_validator import validate_readonly_sql, clean_raw_sql
 from app.services.query_service import execute_readonly_query
 from app.database import open_pool, close_pool, test_connection, get_db_connection
@@ -222,7 +223,9 @@ def run_api_endpoint_tests():
     print(" BLOQUE 4: PRUEBA DE INTEGRACIÓN CON FASTAPI (POST /api/query)")
     print("=======================================================")
 
-    with TestClient(app) as client:
+    if not settings.API_QUERY_KEY:
+        raise RuntimeError("Configura API_QUERY_KEY para ejecutar la integración de /api/query.")
+    with TestClient(app, headers={"X-API-Key": settings.API_QUERY_KEY.get_secret_value()}) as client:
         # 26. Petición POST /api/query con pregunta válida
         response = client.post("/api/query", json={"question": "¿Cuántas estaciones de metro hay en Manhattan?"})
         assert response.status_code == 200
@@ -231,7 +234,7 @@ def run_api_endpoint_tests():
         if data.get("sql"):
             print(f"        SQL generado: {data.get('sql')}")
             print(f"        Filas obtenidas: {data.get('rowCount')}")
-        report("26. Endpoint POST /api/query responde HTTP 200 con estructura QueryResponse", response.status_code == 200, f"Success: {data.get('success')}")
+        report("26. Endpoint POST /api/query responde HTTP 200 con estructura QueryResponse", response.status_code == 200 and data.get("success") is True, f"Success: {data.get('success')}")
 
         # 27. Petición POST /api/query con pregunta demasiado corta (< 3 chars)
         bad_response = client.post("/api/query", json={"question": "hi"})

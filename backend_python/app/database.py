@@ -1,3 +1,4 @@
+import os
 import logging
 import socket
 from contextlib import contextmanager
@@ -14,16 +15,16 @@ _pool: Optional[ConnectionPool] = None
 
 
 def get_conninfo() -> str:
-    """Genera la cadena de conexión para PostgreSQL."""
-    return (
-        f"host={settings.DB_HOST} "
-        f"port={settings.DB_PORT} "
-        f"dbname={settings.DB_NAME} "
-        f"user={settings.DB_USER} "
-        f"password={settings.DB_PASSWORD} "
-        f"connect_timeout=5"
+    """Genera la cadena de conexión para PostgreSQL/PostGIS."""
+    return psycopg.conninfo.make_conninfo(
+        host=settings.DB_HOST,
+        port=settings.DB_PORT,
+        dbname=settings.DB_NAME,
+        user=settings.DB_USER,
+        password=settings.DB_PASSWORD,
+        connect_timeout=5,
+        sslmode=os.getenv("DB_SSLMODE", "prefer")
     )
-
 
 def open_pool(min_size: int = 1, max_size: int = 10) -> ConnectionPool:
     """
